@@ -14,7 +14,7 @@ struct Capture {
 }
 
 const SHOT: [f32; 4] = crate::input::SHOT;
-const VIEWS: [(&str, Vec3, Vec3, f32); 7] = [
+const VIEWS: [(&str, Vec3, Vec3, f32); 8] = [
     (
         "lake",
         Vec3::new(-2.45, 1.35, -8.45),
@@ -57,6 +57,12 @@ const VIEWS: [(&str, Vec3, Vec3, f32); 7] = [
         Vec3::new(-1.68, 2.94, -16.2),
         1.07,
     ),
+    (
+        "taxi",
+        Vec3::new(5.6, 1.13, -11.56),
+        Vec3::new(9.6, 0.97, -15.5),
+        0.64,
+    ),
 ];
 
 pub fn run() {
@@ -73,7 +79,7 @@ pub fn run() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Curling | 1-7 views · Space capture".into(),
+                        title: "Curling | 1-8 views · Space capture".into(),
                         resolution: (1600, 900).into(),
                         ..default()
                     }),
@@ -92,6 +98,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAsset
     let mut args = std::env::args().skip(1).peekable();
     let map = if args.next_if(|arg| arg == "mars").is_some() {
         crate::map::Map::Mars
+    } else if args.next_if(|arg| arg == "nyc").is_some() {
+        crate::map::Map::Nyc
     } else {
         crate::map::Map::Lake
     };
@@ -118,7 +126,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAsset
         angle: VIEWS
             .iter()
             .position(|entry| entry.0 == view)
-            .expect("Use lake, shot, fire, house, ice, cabin or valley"),
+            .expect("Use lake, shot, fire, house, ice, cabin, valley or taxi"),
         output: args.next(),
     });
 }
@@ -138,6 +146,7 @@ fn capture(
         KeyCode::Digit5,
         KeyCode::Digit6,
         KeyCode::Digit7,
+        KeyCode::Digit8,
     ]
     .into_iter()
     .enumerate()

@@ -46,7 +46,15 @@ The server integrates the sheet at 120 Hz with two collision substeps, using the
 
 ## Maps
 
-Choose **Lake** (the default) or **Mars** under **Create** or **Practice**. The server stores the selection with the room and sends it to guests and reconnecting players. Both maps use the same sheet dimensions and curling physics.
+Choose **Lake** (the default), **Mars** or **NYC** under **Create** or **Practice**. The server stores the selection with the room and sends it to guests and reconnecting players. All maps use the same sheet dimensions and curling physics.
+
+### NYC · Broadway
+
+![Delivery on the street beneath illuminated billboards](previews/nyc-shot.jpg)
+
+A temporary curling sheet fills a [fictional block near Times Square](previews/nyc-valley.jpg). Neon boards frame a seven-meter-wide ice apron around the regulation sheet. Two cross streets open onto theater sidewalks lined with winter trees, benches and subway entrances. Steam rises through street grates beside the yellow [taxis](previews/nyc-taxi.jpg). The ice reflects the live scene. The street shader approximates reflections on paint, glass and pavement using the storefront texture.
+
+Run `python3 tools/nyc.py` with Python 3.10+, NumPy and Pillow to regenerate the street mesh, shared taxi mesh and illustrated atlas. The generator uses macOS supplemental fonts or DejaVu Sans Bold and DejaVu Serif. The separate `assets/nyc/district.png` contains generated storefront and billboard artwork. If moving the cabs, update the pavement shadows in `assets/nyc/street.wesl` to match their positions in `client/src/lake.rs`.
 
 ### Mars · Ares Basin
 
@@ -66,12 +74,14 @@ Rebuild the terrain, rovers, habitats and lighting textures with `blender --back
 
 ### Native preview
 
-Run from the workspace root without the game server. Use **1–7** for lake, shot, fire, house, ice, cabin and valley, and **Space** to save a PNG to the working directory. A view name and output path capture one frame and exit:
+Run from the workspace root without the game server. Use **1–8** for lake, shot, fire, house, ice, cabin, valley and taxi, and **Space** to save a PNG to the working directory. A view name and output path capture one frame and exit:
 
 ```sh
 cargo run -p client --example lake
 cargo run -p client --example lake -- shot shot.png
 cargo run -p client --example lake -- mars shot mars.png
+cargo run -p client --example lake -- nyc shot nyc.png
+cargo run -p client --example lake -- nyc taxi taxi.png
 ```
 
 [Delivery](previews/shot.jpg) · [Lake](previews/lake.jpg) · [Cabin](previews/cabin.jpg) · [Overhead](previews/house.jpg)

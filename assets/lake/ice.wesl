@@ -86,6 +86,14 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel = select(0.105 + 0.72 * pow(1. - clamp(dot(normal, eye), 0., 1.), 2.45), 0., ortho);
     let glaze_weight = 1. - 0.78 * house;
     var ambient = mix(surface + crystal * glaze_weight, mirror, fresnel * glaze_weight);
+    if mars.w < -0.5 {
+        let neon = mix(vec3(0.01, 0.48, 1.), vec3(1., 0.025, 0.24), smoothstep(-1., 1., point.x));
+        let curb = exp(-2.4 * abs(abs(point.x) - 3.52));
+        let pool = 0.5 + 0.5 * cos((point.y - 7.) * 0.4488);
+        let spill = neon * (0.32 * curb + 0.095 * pool) * (0.86 + flecks);
+        let base = surface + (spill + crystal + vec3(0.046, 0.053, 0.092)) * glaze_weight;
+        return vec4(mix(base, mirror * 1.08, min(0.62, fresnel + 0.035) * glaze_weight), 1.);
+    }
     if mars.w > 0.5 {
         // Silica streaks beneath the rind and bright brine in the pressure cracks.
         // The baked field spans the banks in world space. Keep paint legible in shadow.

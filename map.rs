@@ -6,4 +6,5 @@ pub enum Map {
     #[default]
     Lake,
     Mars,
+    Nyc,
 }

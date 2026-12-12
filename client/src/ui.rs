@@ -919,8 +919,8 @@ impl Ui<'_, '_, '_> {
                 y + 144.
             };
             self.left([x, top, 54., 40.], "Map", 14., INK);
-            let tile = (width - 62.) * 0.5;
-            for (i, (map, name)) in [(Map::Lake, "Lake"), (Map::Mars, "Mars")]
+            let tile = (width - 70.) / 3.;
+            for (i, (map, name)) in [(Map::Lake, "Lake"), (Map::Mars, "Mars"), (Map::Nyc, "NYC")]
                 .into_iter()
                 .enumerate()
             {
@@ -930,7 +930,9 @@ impl Ui<'_, '_, '_> {
                     Action::SetMap(map),
                     name,
                     if active {
-                        if map == Map::Mars {
+                        if map == Map::Nyc {
+                            rgb(0x912375)
+                        } else if map == Map::Mars {
                             rgb(0xb54224)
                         } else {
                             BLUE

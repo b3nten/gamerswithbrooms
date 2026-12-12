@@ -159,7 +159,7 @@ with sync_playwright() as playwright:
     check(solo,'window.channel?.readyState === 1')
     solo.wait_for_timeout(800)
     touch(solo,195,228)
-    touch(solo,272,505)  # Mars
+    touch(solo,220,505)  # Mars
     touch(solo,195,560)
     check(solo,'window.snapshot?.started && snapshot.game.practice && snapshot.map === "mars"',60000)
     solo.wait_for_timeout(600)

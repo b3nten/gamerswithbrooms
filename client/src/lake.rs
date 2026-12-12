@@ -20,6 +20,21 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub struct LakePlugin;
 
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Broadway {
+    #[texture(0)]
+    #[sampler(1)]
+    atlas: Handle<Image>,
+    #[texture(2)]
+    district: Handle<Image>,
+}
+
+impl Material for Broadway {
+    fn fragment_shader() -> ShaderRef {
+        "nyc/street.wesl".into()
+    }
+}
+
 const ICE_SHADER: Handle<Shader> = uuid_handle!("a262e61a-dd50-4e70-aa58-9ce1404f94f7");
 const SKY_SHADER: Handle<Shader> = uuid_handle!("922f2a54-302b-4479-8204-b1a1a2233c64");
 
@@ -52,6 +67,7 @@ impl Plugin for LakePlugin {
             )
             .unwrap();
         app.add_plugins((
+            MaterialPlugin::<Broadway>::default(),
             MaterialPlugin::<Drift>::default(),
             MaterialPlugin::<Lake>::default(),
             MaterialPlugin::<Sky>::default(),
@@ -337,6 +353,7 @@ pub struct LakeAssets<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     water: ResMut<'w, Assets<Lake>>,
     skies: ResMut<'w, Assets<Sky>>,
+    street: ResMut<'w, Assets<Broadway>>,
     drift: ResMut<'w, Assets<Drift>>,
     flurries: ResMut<'w, Assets<Flurries>>,
     glow: ResMut<'w, Assets<Glow>>,
@@ -790,6 +807,139 @@ impl LakeAssets<'_, '_> {
         root
     }
 
+    fn broadway(
+        &mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        loading: &mut Vec<UntypedHandle>,
+    ) -> Entity {
+        let mesh: Handle<Mesh> = assets.load(
+            GltfAssetLabel::Primitive {
+                mesh: 0,
+                primitive: 0,
+            }
+            .from_asset("nyc/broadway.glb"),
+        );
+        let atlas: Handle<Image> = assets.load("nyc/atlas.png");
+        let district: Handle<Image> = assets.load("nyc/district.png");
+        let taxi: Handle<Mesh> = assets.load(
+            GltfAssetLabel::Primitive {
+                mesh: 0,
+                primitive: 0,
+            }
+            .from_asset("nyc/taxi.glb"),
+        );
+        loading.extend([
+            mesh.clone().untyped(),
+            atlas.clone().untyped(),
+            district.clone().untyped(),
+            taxi.clone().untyped(),
+        ]);
+        let root = commands
+            .spawn((
+                Name::new("Broadway"),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        let material = self.street.add(Broadway { atlas, district });
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material.clone()),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        for side in [-1., 1.] {
+            for z in [-17., 4., 32.] {
+                commands.spawn((
+                    Mesh3d(taxi.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(side * 9.6, 0., z + side * 1.5)
+                        .with_rotation(Quat::from_rotation_y(-side * FRAC_PI_2)),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+            for x in [-7.4, 7.4] {
+                commands.spawn((
+                    Mesh3d(taxi.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(x, 0., side * 43.)
+                        .with_rotation(Quat::from_rotation_y(if side > 0. { PI } else { 0. })),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+        }
+        commands.spawn((
+            Mesh3d(self.meshes.add(snowfall())),
+            MeshMaterial3d(self.flurries.add(Flurries {})),
+            RenderLayers::layer(1),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb_u8(175, 192, 255),
+            brightness: 395.,
+            ..default()
+        });
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 3600.,
+                color: Color::srgb_u8(206, 226, 255),
+                ..default()
+            },
+            Transform::from_xyz(-3., 7., 4.).looking_at(Vec3::ZERO, Vec3::Y),
+            ChildOf(root),
+        ));
+        let halo = self.meshes.add(Rectangle::new(4., 4.));
+        for side in [-1., 1.] {
+            let tint = if side < 0. {
+                Vec3::new(0.13, 0.66, 1.)
+            } else {
+                Vec3::new(1., 0.08, 0.32)
+            };
+            let lamp = self.glow.add(Glow {
+                source: Vec4::new(1.6, 1.05, 0.56, 0.),
+            });
+            let steam = self.glow.add(Glow {
+                source: tint.extend(2.),
+            });
+            for z in [-21., -7., 7., 21.] {
+                commands.spawn((
+                    Halo,
+                    Mesh3d(halo.clone()),
+                    MeshMaterial3d(lamp.clone()),
+                    Transform::from_xyz(6.5 * side, 4.4, z),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+                commands.spawn((
+                    PointLight {
+                        intensity: 38000.,
+                        range: 10.,
+                        radius: 1.2,
+                        color: Color::linear_rgb(tint.x, tint.y, tint.z),
+                        ..default()
+                    },
+                    Transform::from_xyz(4. * side, 2.6, z),
+                    ChildOf(root),
+                ));
+            }
+            for z in [-14., 14.] {
+                commands.spawn((
+                    Halo,
+                    Mesh3d(halo.clone()),
+                    MeshMaterial3d(steam.clone()),
+                    Transform::from_xyz(6.1 * side, 1.95, z),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+        }
+        root
+    }
+
     pub fn spawn(
         mut self,
         commands: &mut Commands,
@@ -798,6 +948,10 @@ impl LakeAssets<'_, '_> {
     ) -> Vec<UntypedHandle> {
         let mut loading = Vec::new();
         let (root, lights) = match map {
+            Map::Nyc => (
+                self.broadway(commands, assets, &mut loading),
+                [Vec4::ZERO; 7],
+            ),
             Map::Lake => self.moonrise(commands, assets, &mut loading),
             Map::Mars => (
                 self.ares_basin(commands, assets, &mut loading),
@@ -808,7 +962,12 @@ impl LakeAssets<'_, '_> {
         for mut camera in &mut self.camera {
             *camera = fog(map);
         }
-        let mars = MARS_SUN.normalize().extend(f32::from(map == Map::Mars));
+        // Negative selects Broadway, positive values select Mars and its dome glass.
+        let mars = MARS_SUN.normalize().extend(match map {
+            Map::Nyc => -1.,
+            Map::Lake => 0.,
+            Map::Mars => 1.,
+        });
         let compact = crate::compact_rendering();
         let reflection = self.images.add(Image::new_target_texture(
             if compact { 384 } else { 768 },
@@ -858,7 +1017,15 @@ impl LakeAssets<'_, '_> {
             lights,
             mars,
         });
-        let ice = self.meshes.add(Plane3d::default().mesh().size(130., 130.));
+        // Match the street opening. A full lake plane would cover the wet asphalt.
+        let (width, length) = if map == Map::Nyc {
+            (7., 48.)
+        } else {
+            (130., 130.)
+        };
+        let ice = self
+            .meshes
+            .add(Plane3d::default().mesh().size(width, length));
         commands
             .spawn_scene(bsn! { #BlackIce Mesh3d(ice) })
             .insert((
@@ -867,6 +1034,10 @@ impl LakeAssets<'_, '_> {
                 NotShadowCaster,
                 ChildOf(root),
             ));
+        if map == Map::Nyc {
+            commands.insert_resource(ClearColor(Color::srgb_u8(32, 32, 73)));
+            return loading;
+        }
         let sky_settings = Sky {
             stars: if map == Map::Mars {
                 texture("mars/dust.png", false)
