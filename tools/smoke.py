@@ -9,9 +9,18 @@ window.WebSocket = class extends WebSocket {
         window.channel = this
         window.sent = []
         const send = this.send.bind(this)
-        this.send = packet => { window.sent.push(JSON.parse(packet).type); send(packet) }
+        this.send = packet => {
+            const input = JSON.parse(packet)
+            window.sent.push(input.type)
+            if (input.type === 'throw') window.releaseSpeed = input.speed
+            send(packet)
+        }
         this.addEventListener('message', event => {
             const data = JSON.parse(event.data)
+            if (data.brush) {
+                window.seenBrush = data.brush
+                window.brushSamples = (window.brushSamples || 0) + 1
+            }
             if (data.game) window.snapshot = data
             if (data.positions) {
                 window.motion = data.positions
@@ -66,25 +75,52 @@ with sync_playwright() as playwright:
         check(page,'window.snapshot?.started',60000)
     check(guest, 'rink.width === rink.clientWidth * devicePixelRatio')
     shooter = pages[host.evaluate('snapshot.game.turn')]
+    spectator = guest if shooter == host else host
     shooter.keyboard.press('d')
     shooter.wait_for_timeout(400)
     width = shooter.viewport_size['width']
     shooter.mouse.click(width/2-60,290,delay=200)
+    for page in pages:
+        check(page, 'snapshot.aim?.[0] < 0')
+    assert spectator.evaluate('snapshot.aim') == shooter.evaluate('snapshot.aim')
+    spectator.wait_for_timeout(200)
+    spectator.screenshot(path='/tmp/gamerswithbrooms-spectating.png')
     shooter.screenshot(path='/tmp/gamerswithbrooms-house.png')
     shooter.mouse.click(291 if width<500 else 1040,742,delay=200)
     shooter.wait_for_timeout(600)
+    shooter.screenshot(path='/tmp/gamerswithbrooms-cw.png')
     shooter.mouse.click(width/2,376,delay=200)
     shooter.wait_for_timeout(350)
+    shooter.screenshot(path='/tmp/gamerswithbrooms-ccw.png')
     shooter.mouse.move(width/2,456)
     shooter.mouse.down()
     shooter.mouse.move(width/2-12,649)
+    shooter.wait_for_timeout(450)
     shooter.screenshot(path='/tmp/gamerswithbrooms-shot.png')
     shooter.mouse.up()
     check(host,'window.motion?.length > 0')
+    # A 193 px pull on a 780 px screen is 79.8% power.
+    assert abs(shooter.evaluate('window.releaseSpeed') - 4.898) < 0.005
+    spectator.bring_to_front()
     shooter.mouse.move(120,370)
     shooter.mouse.down()
-    for index in range(3):
+    for index in range(9):
+        shooter.wait_for_timeout(85)
         shooter.mouse.move(200-80*(index%2),290+80*(index%2))
+    check(spectator, 'Math.abs(window.seenBrush?.[2] + 3*Math.PI/4) < 0.00001')
+    # Horizontal strokes keep the left handle until the other diagonal is used.
+    samples = spectator.evaluate('brushSamples')
+    for x in [120, 200, 120, 200]:
+        shooter.mouse.move(x,290)
+        shooter.wait_for_timeout(85)
+    check(spectator, f'brushSamples > {samples} + 4')
+    assert abs(spectator.evaluate('seenBrush[2]') + 2.356194) < 0.00001
+    for index in range(5):
+        shooter.mouse.move(120+80*(index%2),210+80*(index%2))
+        shooter.wait_for_timeout(85)
+    check(spectator, 'Math.abs(seenBrush[2] + Math.PI/4) < 0.00001')
+    spectator.wait_for_timeout(80)
+    spectator.screenshot(path='/tmp/gamerswithbrooms-sweep.png')
     shooter.screenshot(path='/tmp/gamerswithbrooms-chase.png')
     shooter.mouse.up()
     check(shooter,"sent.includes('sweep') && window.swept && window.counterclockwise")
@@ -144,6 +180,13 @@ with sync_playwright() as playwright:
         solo.mouse.move(195,456)
         solo.mouse.down()
         solo.mouse.move(195,510)
+        if revision == 0:
+            solo.wait_for_timeout(400)
+            solo.screenshot(path='/tmp/practice-zoom.png')
+            solo.mouse.move(195,456)
+            solo.wait_for_timeout(300)
+            solo.screenshot(path='/tmp/practice-zoom-reset.png')
+            solo.mouse.move(195,510)
         solo.mouse.up()
         check(solo,f'snapshot.game.moving && snapshot.game.stones[1].team === {team}')
         check(solo,f'snapshot.revision === {revision+1} && !snapshot.game.moving')

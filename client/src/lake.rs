@@ -3,6 +3,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::{
         RenderTarget,
+        primitives::Aabb,
         visibility::{RenderLayers, VisibilityRange},
     },
     core_pipeline::tonemapping::Tonemapping,
@@ -25,6 +26,7 @@ impl Plugin for LakePlugin {
             MaterialPlugin::<Lake>::default(),
             MaterialPlugin::<Sky>::default(),
             MaterialPlugin::<Flurries>::default(),
+            MaterialPlugin::<Campfire>::default(),
             MaterialPlugin::<Glow>::default(),
         ))
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
@@ -105,17 +107,29 @@ impl Material for Flurries {
     }
 }
 
-fn snowfall() -> Mesh {
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Campfire {}
+
+impl Material for Campfire {
+    fn vertex_shader() -> ShaderRef {
+        "lake/fire.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        Self::vertex_shader()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+}
+
+// Each particle owns four corners. The vertex shaders advance the entire pool
+// from the same clock in the main and reflected views.
+fn particles(count: u16, center: impl Fn(f32) -> [f32; 3]) -> Mesh {
     let mut centers = Vec::new();
     let mut corners = Vec::new();
     let mut indices = Vec::new();
-    for index in 0..3100_u16 {
-        let sequence = index as f32;
-        let center = [
-            36. * (sequence * 0.8191725).fract() - 18.8,
-            12. * (sequence * 0.6710436).fract(),
-            68. * (sequence * 0.5497005).fract() - 34.,
-        ];
+    for index in 0..count {
+        let center = center(index as f32);
         let first = index * 4;
         centers.extend([center; 4]);
         corners.extend([[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
@@ -130,6 +144,39 @@ fn snowfall() -> Mesh {
     .with_inserted_indices(Indices::U16(indices))
 }
 
+fn snowfall() -> Mesh {
+    particles(3100, |sequence| {
+        [
+            36. * (sequence * 0.8191725).fract() - 18.8,
+            12. * (sequence * 0.6710436).fract(),
+            68. * (sequence * 0.5497005).fract() - 34.,
+        ]
+    })
+}
+
+fn campfire() -> Mesh {
+    const FLAMES: u16 = 144;
+    const SPARKS: u16 = 32;
+    let count = FLAMES + SPARKS;
+    let mut seeds = Vec::new();
+    for i in 0..count {
+        let phase = (i as f32 * 0.7548777).fract();
+        seeds.extend([[phase, f32::from(i >= FLAMES)]; 4]);
+    }
+    particles(count, |i| {
+        // XZ locates each source on the log bed. Y sets its rise distance.
+        let angle = i * 2.399963;
+        let radius = 0.37 * (i / f32::from(FLAMES)).fract().sqrt();
+        let height = if i < f32::from(FLAMES) {
+            1.1 - 1.65 * radius + 0.22 * (i * 0.317).fract()
+        } else {
+            1.3 + 1.45 * (i * 0.317).fract()
+        };
+        [radius * angle.cos(), height, radius * angle.sin()]
+    })
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, seeds)
+}
+
 #[derive(Component)]
 struct Mirror;
 
@@ -141,10 +188,6 @@ struct Halo;
 
 pub fn view_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
-}
-
-fn reflection_layers() -> RenderLayers {
-    RenderLayers::layer(0).with(2)
 }
 
 pub fn fog() -> DistanceFog {
@@ -205,6 +248,7 @@ pub struct LakeAssets<'w> {
     skies: ResMut<'w, Assets<Sky>>,
     flurries: ResMut<'w, Assets<Flurries>>,
     glow: ResMut<'w, Assets<Glow>>,
+    fire: ResMut<'w, Assets<Campfire>>,
 }
 
 fn prop(handle: Handle<WorldAsset>, at: Vec3, angle: f32, size: f32) -> impl Scene {
@@ -295,14 +339,13 @@ fn camp(
 enum Scenery {
     NearTree,
     FarTree,
-    ReflectedTree,
     Background,
 }
 
 fn tree_ranges(webgl: bool) -> [VisibilityRange; 2] {
     // Bevy 0.20.1's dither shader expects a 1024-byte uniform at binding 14
     // on WebGL2, but the pipeline declares 16 bytes. Abrupt ranges use CPU culling only.
-    let transition = if webgl { 17.0..17.0 } else { 15.0..19.0 };
+    let transition = if webgl { 30.0..30.0 } else { 27.0..33.0 };
     [
         VisibilityRange {
             end_margin: transition.clone(),
@@ -332,17 +375,14 @@ fn configure_scenery(
         };
         let mut mesh = commands.entity(entity);
         mesh.insert(NotShadowCaster);
-        // Layer 0 is shared, 1 is the main view and 2 is the ice reflection.
+        // Both cameras see layer 0. Only the main camera sees the ice on layer 1.
         let [near, far] = tree_ranges(cfg!(target_arch = "wasm32"));
         match kind {
             Scenery::NearTree => {
-                mesh.insert((RenderLayers::layer(1), near));
+                mesh.insert(near);
             }
             Scenery::FarTree => {
-                mesh.insert((RenderLayers::layer(1), far));
-            }
-            Scenery::ReflectedTree => {
-                mesh.insert(RenderLayers::layer(2));
+                mesh.insert(far);
             }
             Scenery::Background => {}
         }
@@ -370,7 +410,6 @@ fn woodland(
         let mut plant = |tree: &[Handle<WorldAsset>; 2], at, yaw, scale| {
             place(tree[0].clone(), Scenery::NearTree, at, yaw, scale);
             place(tree[1].clone(), Scenery::FarTree, at, yaw, scale);
-            place(tree[1].clone(), Scenery::ReflectedTree, at, yaw, scale);
         };
         for index in -6..=6 {
             let along_valley = if side > 0. && (-4..=-3).contains(&index) {
@@ -525,24 +564,22 @@ impl LakeAssets<'_> {
             ChildOf(root),
         ));
         commands.spawn((
-            Halo,
-            Mesh3d(halo),
-            MeshMaterial3d(self.glow.add(Glow {
-                source: Vec4::new(1., 0.31, 0.041, 1.),
-            })),
-            Transform::from_translation(flame),
+            Mesh3d(self.meshes.add(campfire())),
+            // Include the full flight of windblown sparks in frustum culling.
+            Aabb::from_min_max(Vec3::new(-1., -0.4, -1.5), Vec3::new(2., 3., 1.)),
+            MeshMaterial3d(self.fire.add(Campfire {})),
+            Transform::from_translation(FIRE + Vec3::Y * 0.16),
             NotShadowCaster,
             ChildOf(root),
         ));
         let reflection = self.images.add(Image::new_target_texture(
-            512,
-            288,
+            768,
+            432,
             TextureFormat::Rgba8UnormSrgb,
             None,
         ));
         commands.spawn((
             Mirror,
-            reflection_layers(),
             Camera3d::default(),
             Camera {
                 order: -1,
@@ -550,7 +587,7 @@ impl LakeAssets<'_> {
             },
             RenderTarget::Image(reflection.clone().into()),
             Tonemapping::ReinhardLuminance,
-            Msaa::Off,
+            Msaa::Sample4,
             crate::perspective(),
             fog(),
         ));
@@ -634,29 +671,24 @@ mod tests {
     fn webgl_tree_lods_switch_without_dither_or_gaps() {
         let [near, far] = tree_ranges(true);
         assert!(near.is_abrupt() && far.is_abrupt());
-        for distance in [0., 16.99, 17., 17.01, 80.] {
-            assert_eq!(near.is_visible_at_all(distance), distance < 17.);
-            assert_eq!(far.is_visible_at_all(distance), distance >= 17.);
+        for distance in [0., 17., 29.99, 30., 30.01, 80.] {
+            assert_eq!(near.is_visible_at_all(distance), distance < 30.);
+            assert_eq!(far.is_visible_at_all(distance), distance >= 30.);
         }
     }
 
     #[test]
-    fn tree_lods_crossfade_only_in_main_view() {
+    fn tree_lods_are_shared_by_both_views() {
         let mut app = App::new();
         app.add_systems(Update, configure_scenery);
-        let [near, far, reflected, background] = [
-            Scenery::NearTree,
-            Scenery::FarTree,
-            Scenery::ReflectedTree,
-            Scenery::Background,
-        ]
-        .map(|kind| {
-            let root = app.world_mut().spawn(kind).id();
-            let node = app.world_mut().spawn(ChildOf(root)).id();
-            app.world_mut()
-                .spawn((Mesh3d::default(), ChildOf(node)))
-                .id()
-        });
+        let [near, far, background] = [Scenery::NearTree, Scenery::FarTree, Scenery::Background]
+            .map(|kind| {
+                let root = app.world_mut().spawn(kind).id();
+                let node = app.world_mut().spawn(ChildOf(root)).id();
+                app.world_mut()
+                    .spawn((Mesh3d::default(), ChildOf(node)))
+                    .id()
+            });
         app.update();
         let world = app.world();
         let visible = |entity: Entity, camera: RenderLayers, distance| {
@@ -669,19 +701,17 @@ mod tests {
         };
         for (distance, high, low) in [
             (10., true, false),
-            (17., !cfg!(target_arch = "wasm32"), true),
+            (25., true, false),
+            (30., !cfg!(target_arch = "wasm32"), true),
             (40., false, true),
         ] {
-            assert_eq!(visible(near, view_layers(), distance), high);
-            assert_eq!(visible(far, view_layers(), distance), low);
-            assert!(!visible(reflected, view_layers(), distance));
-            assert!(!visible(near, reflection_layers(), distance));
-            assert!(!visible(far, reflection_layers(), distance));
-            assert!(visible(reflected, reflection_layers(), distance));
-            assert!(visible(background, view_layers(), distance));
-            assert!(visible(background, reflection_layers(), distance));
+            for camera in [view_layers(), RenderLayers::default()] {
+                assert_eq!(visible(near, camera.clone(), distance), high);
+                assert_eq!(visible(far, camera.clone(), distance), low);
+                assert!(visible(background, camera, distance));
+            }
         }
-        for id in [near, far, reflected, background] {
+        for id in [near, far, background] {
             assert!(world.entity(id).contains::<NotShadowCaster>());
         }
     }

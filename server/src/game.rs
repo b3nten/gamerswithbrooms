@@ -1,6 +1,6 @@
 use crate::physics::{
     BACK, HOG, HOUSE, PracticeEdit, RADIUS, ROCKS_PER_COLOR, SIDE, TEE, Telemetry, Tuning,
-    open_spot,
+    open_spot, release_speed, release_spin,
 };
 use glam::Vec2;
 use serde::Serialize;
@@ -218,7 +218,7 @@ impl Game {
             || (self.practice && !self.available(self.turn))
             || !angle.is_finite()
             || angle.abs() > 10.0_f32.to_radians()
-            || !(0.0 < speed && speed <= 6.0)
+            || !(0.0 < speed && speed <= release_speed(1.))
         {
             return false;
         }
@@ -230,7 +230,7 @@ impl Game {
             team: self.turn,
             x: 0.0,
             z: RELEASE,
-            spin: 0.0,
+            spin: release_spin(clockwise),
             velocity: Vec2::new(angle.sin(), angle.cos()) * speed,
             omega: if clockwise { 0.8 } else { -0.8 },
         };
@@ -537,7 +537,7 @@ mod tests {
                 assert_eq!(motion.speed, 3.0 - 0.6 * (1.0 - 0.375) * DT);
                 assert!((stone.velocity.length() - motion.speed).abs() < 1e-6);
                 assert_eq!(motion.spin_rate, sign * (0.8 - 0.018 * DT));
-                assert_eq!(stone.spin, motion.spin_rate * DT);
+                assert_eq!(stone.spin, release_spin(clockwise) + motion.spin_rate * DT);
                 assert!((motion.sweep_curl - bias * base * 0.25).abs() < 1e-8);
                 assert!((motion.curl_rate - (sign * base + motion.sweep_curl)).abs() < 1e-8);
                 let turn = stone.velocity.x.atan2(stone.velocity.y);
@@ -574,6 +574,30 @@ mod tests {
         assert_eq!(g.telemetry, Telemetry::default());
         assert!(g.throw(0.0, 3.0, false));
         assert!(!g.telemetry.contact);
+    }
+
+    #[test]
+    fn power_band_covers_guards_through_back_line() {
+        assert_eq!(release_speed(0.), 0.);
+        assert_eq!(release_speed(1.), 6.);
+        for i in 0..1000 {
+            assert!(release_speed(i as f32 / 1000.) < release_speed((i + 1) as f32 / 1000.));
+        }
+        // Aim slightly against the curl, with default ice and no sweeping.
+        for (power, target) in [(0.30, HOG + 0.44), (0.69, TEE), (0.80, BACK)] {
+            for clockwise in [true, false] {
+                let mut g = Game::practice();
+                let angle = if clockwise { -0.03 } else { 0.03 };
+                assert!(g.throw(angle, release_speed(power), clockwise));
+                run(&mut g, 0., 0.);
+                let stone = &g.stones[0];
+                assert!(
+                    (stone.z - target).abs() < 0.10,
+                    "power {power}, z {}",
+                    stone.z
+                );
+            }
+        }
     }
 
     #[test]

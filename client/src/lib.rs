@@ -38,6 +38,10 @@ struct Finishes {
 }
 
 const TEAM_COLORS: [Color; 2] = [Color::srgb_u8(240, 24, 42), Color::srgb_u8(18, 95, 245)];
+const AIM_EMISSION: [LinearRgba; 2] = [
+    LinearRgba::rgb(1.6, 0.085, 0.045),
+    LinearRgba::rgb(0.035, 0.58, 1.6),
+];
 const BROOM: usize = physics::ROCKS_PER_COLOR * 2;
 const FRAME_SIZE: usize = 4 + (BROOM + 1) * 4;
 
@@ -108,9 +112,11 @@ fn setup(
     });
 }
 
+const BASE_FOV: f32 = 1.2;
+
 fn perspective() -> Projection {
     Projection::Perspective(PerspectiveProjection {
-        fov: 1.2,
+        fov: BASE_FOV,
         near: 0.42,
         ..default()
     })
@@ -236,9 +242,17 @@ fn finish_equipment(
     }
     if let (Some(handle), Some(state)) = (&finishes.lacquer, &session.state)
         && let Some(mut finish) = materials.get_mut(handle)
-        && finish.base_color != TEAM_COLORS[state.game.turn]
     {
-        finish.base_color = TEAM_COLORS[state.game.turn];
+        let team = state.game.turn;
+        let emission = if session.shot && !state.game.moving {
+            AIM_EMISSION[team]
+        } else {
+            LinearRgba::BLACK
+        };
+        if finish.base_color != TEAM_COLORS[team] || finish.emissive != emission {
+            finish.base_color = TEAM_COLORS[team];
+            finish.emissive = emission;
+        }
     }
 }
 
@@ -297,7 +311,14 @@ fn draw(
         }
         *visibility = Visibility::Inherited;
         transform.translation = Vec3::new(frame[offset], 0.001, -frame[offset + 1]);
-        transform.rotation = Quat::from_rotation_y(-frame[offset + 2]);
+        // The grip in tools/equipment.py points 29 degrees above the model's X axis.
+        // Align its fixed end with the sheet at zero spin.
+        let alignment = if piece.0 == BROOM {
+            0.
+        } else {
+            (90_f32 + 29.).to_radians()
+        };
+        transform.rotation = Quat::from_rotation_y(-alignment - frame[offset + 2]);
         transform.scale = Vec3::splat(scale);
         if piece.0 == BROOM && !sweeping {
             stand_broom(&mut transform);

@@ -80,6 +80,7 @@ fn practice_is_private_untimed_and_streams_both_colors_to_one_player() {
         room.input(
             0,
             Input::Sweep {
+                brush: None,
                 dx: 1.,
                 dy: 0.,
                 revision,
@@ -140,6 +141,35 @@ fn disconnected_clock_pauses_and_grace_is_cumulative() {
 }
 
 #[test]
+fn aim_is_owned_by_the_shooter_and_follows_the_turn() {
+    let mut room = playing();
+    let seat = room.game.turn as usize;
+    let (tx, mut rx) = mpsc::channel(4);
+    room.players[1 - seat].connection = Some(tx);
+    let (shooter, _inbox) = mpsc::channel(4);
+    room.players[seat].connection = Some(shooter);
+    let target = [1.25, 16.];
+    let aim = |target, revision| Input::Aim { target, revision };
+    room.input(1 - seat, aim(target, 0));
+    room.input(seat, aim(target, 1));
+    room.input(seat, aim([3., 16.], 0));
+    assert!(room.players.iter().all(|p| p.aim == [0., physics::TEE]));
+    room.input(seat, aim(target, 0));
+    let mut published = |room: &mut Room| {
+        room.publish("ROOM");
+        let packet: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        packet["aim"].clone()
+    };
+    assert_eq!(published(&mut room), json!(target));
+    room.clock = 1;
+    room.advance();
+    assert_eq!(published(&mut room), json!([0., physics::TEE]));
+    room.clock = 1;
+    room.advance();
+    assert_eq!(published(&mut room), json!(target));
+}
+
+#[test]
 fn only_current_shooter_can_deliver_or_sweep() {
     let mut room = playing();
     let seat = room.game.turn as usize;
@@ -157,6 +187,7 @@ fn only_current_shooter_can_deliver_or_sweep() {
     room.input(
         1 - seat,
         Input::Sweep {
+            brush: None,
             dx: 1.,
             dy: 1.,
             revision: 0,
@@ -166,6 +197,7 @@ fn only_current_shooter_can_deliver_or_sweep() {
     room.input(
         seat,
         Input::Sweep {
+            brush: None,
             dx: 1.,
             dy: 1.,
             revision: 0,
@@ -306,6 +338,7 @@ fn both_players_receive_tuning_and_live_sweep_telemetry() {
     room.input(
         seat,
         Input::Sweep {
+            brush: Some([0.125, -0.125, 0.75]),
             dx: 1.,
             dy: 1.,
             revision: 0,
@@ -315,18 +348,30 @@ fn both_players_receive_tuning_and_live_sweep_telemetry() {
     room.publish("ROOM");
     for channel in &mut channels {
         let packet = receive(channel);
+        assert_eq!(packet["brush"], json!([0.125, -0.125, 0.75]));
         assert_eq!(packet["positions"][0].as_array().unwrap().len(), 4);
         let motion: Telemetry = serde_json::from_value(packet["telemetry"].clone()).unwrap();
         assert_eq!(motion, room.game.telemetry);
-        assert!((motion.drag_reduction - 0.24).abs() < 1e-6);
+        assert!((motion.drag_reduction - 0.10).abs() < 1e-6);
         assert!(motion.sweep_curl > 0. && motion.curl_rate < 0.);
     }
     room.advance();
-    assert!((room.game.telemetry.drag_reduction - 0.24 * 0.65).abs() < 1e-6);
+    assert!((room.game.telemetry.drag_reduction - 0.10 * 0.65).abs() < 1e-6);
+    for _ in 0..3 {
+        room.advance();
+    }
+    room.publish("ROOM");
+    for channel in &mut channels {
+        assert!(receive(channel)["brush"].is_null());
+    }
 }
 
 #[test]
 fn diagonal_sweeping_is_symmetric_and_peaks_at_45_degrees() {
+    let carry = Tuning::default().carry;
+    assert_eq!(carry * sweeping(1., 0.).0, 0.20);
+    assert!((carry * sweeping(1., 1.).0 - 0.05).abs() < 1e-6);
+    assert!((sweeping(1., 1.).1 - 1.).abs() < 1e-6);
     assert_eq!(sweeping(1., 0.), (1., 0.));
     assert_eq!(sweeping(0., 1.), (1., 0.));
     assert_eq!(sweeping(-1., -1.), sweeping(1., 1.));

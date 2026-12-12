@@ -17,9 +17,11 @@ fn paint(point: vec2<f32>, wear: f32, substrate: vec3<f32>) -> vec3<f32> {
     let mark = abs(point);
     let radius = distance(mark, vec2(0., lines.y));
     let grain = 0.94 + 0.11 * wear + 0.02 * sin(radius * 158. + point.x * 1.7);
-    let blue = vec3(0.004, 0.082, 0.59) * grain;
-    let red = vec3(0.87, 0.012, 0.029) * grain;
-    let white = vec3(0.79, 0.89, 0.965) * grain;
+    // Keep the pigment muted under the glaze, especially on the white rings.
+    let pigment = 0.8 * grain;
+    let blue = vec3(0.004, 0.082, 0.59) * pigment;
+    let red = vec3(0.87, 0.012, 0.029) * pigment;
+    let white = vec3(0.79, 0.89, 0.965) * pigment;
     let edge = max(mark.x - lines.x, mark.y - 22.85);
     let inside = 1. - smoothstep(0., 0.015, edge);
     var color = mix(substrate, white, band(radius, lines.z));
@@ -69,11 +71,17 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let projected = vec2(0.5 + (screen.x - 0.5) * aspect * 0.5625, 1. - screen.y);
     let distortion = scatter * vec2(0.088, 0.24) + (detail.b - 0.39) * 0.017;
     let uv = projected + distortion;
-    let distant = textureSample(reflection, mirror_sampler, uv).rgb;
-    let soft = textureSample(reflection, mirror_sampler, uv + vec2(0., 0.007)).rgb + textureSample(reflection, mirror_sampler, uv - vec2(0., 0.007)).rgb;
+    // Average adjacent bilinear samples in both axes to soften moving silhouettes.
+    let step_uv = vec2(0.5, 0.9) / vec2<f32>(textureDimensions(reflection));
+    let mirror = 0.25 * (
+        textureSample(reflection, mirror_sampler, uv + step_uv).rgb +
+        textureSample(reflection, mirror_sampler, uv - step_uv).rgb +
+        textureSample(reflection, mirror_sampler, uv + vec2(step_uv.x, -step_uv.y)).rgb +
+        textureSample(reflection, mirror_sampler, uv + vec2(-step_uv.x, step_uv.y)).rgb
+    );
     let fresnel = select(0.105 + 0.72 * pow(1. - clamp(dot(normal, eye), 0., 1.), 2.45), 0., ortho);
     let glaze_weight = 1. - 0.78 * house;
-    var ambient = mix(surface + crystal * glaze_weight, distant * 0.6 + soft * 0.2, fresnel * glaze_weight);
+    var ambient = mix(surface + crystal * glaze_weight, mirror, fresnel * glaze_weight);
     let moon = normalize(vec3(0.282, 0.225, -0.935));
     let glint = clamp(dot(reflected, moon), 0., 1.);
     ambient += glaze_weight * vec3(0.66, 0.84, 1.) * (0.29 * pow(glint, 720.) + 0.052 * pow(glint, 62.));

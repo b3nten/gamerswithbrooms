@@ -34,6 +34,9 @@ pub struct Game {
 
 #[derive(Clone, Deserialize)]
 pub struct State {
+    #[serde(default = "center_aim")]
+    pub aim: [f32; 2],
+    pub brush: Option<[f32; 3]>,
     pub revision: u64,
     pub code: String,
     pub seat: usize,
@@ -48,6 +51,10 @@ pub struct State {
     pub started: bool,
     pub reason: Option<String>,
     pub game: Game,
+}
+
+fn center_aim() -> [f32; 2] {
+    [0., crate::physics::TEE]
 }
 
 impl State {
@@ -250,6 +257,7 @@ pub fn network(
                     && let Ok(rows) =
                         serde_json::from_value::<Vec<(u64, f32, f32, f32)>>(positions.clone())
                 {
+                    next.brush = serde_json::from_value(packet["brush"].clone()).ok();
                     if let Ok(sample) = serde_json::from_value(packet["telemetry"].clone()) {
                         next.game.telemetry = sample;
                     }

@@ -73,7 +73,12 @@ enum Input {
         clockwise: bool,
         revision: u64,
     },
+    Aim {
+        target: [f32; 2],
+        revision: u64,
+    },
     Sweep {
+        brush: Option<[f32; 3]>,
         dx: f32,
         dy: f32,
         revision: u64,
@@ -91,6 +96,7 @@ struct Player {
     ready: bool,
     grace: u32,
     misses: u8,
+    aim: [f32; 2],
 }
 
 impl Player {
@@ -102,6 +108,7 @@ impl Player {
             ready: false,
             grace: 1800,
             misses: 0,
+            aim: [0., physics::TEE],
         }
     }
 }
@@ -116,6 +123,7 @@ struct Room {
     revision: u64,
     sweep: (f32, f32),
     stroke: Option<(f32, f32)>,
+    brush: Option<([f32; 3], u32)>,
     reason: Option<&'static str>,
     age: u32,
     finished: u32,
@@ -149,6 +157,7 @@ impl Room {
             revision: 0,
             sweep: (0., 0.),
             stroke: None,
+            brush: None,
             reason: None,
             age: 0,
             finished: 0,
@@ -202,20 +211,44 @@ impl Room {
                 && !self.game.moving
                 && (self.game.practice || self.online() == [true, true])
                 && angle.abs() <= 10f32.to_radians()
-                && (0.01..=6.).contains(&speed) =>
+                && (0.01..=physics::release_speed(1.)).contains(&speed) =>
             {
                 if self.game.throw(angle, speed, clockwise) {
                     self.players[seat].misses = 0;
                     self.dirty = true;
                 }
             }
-            Input::Sweep { dx, dy, revision }
+            Input::Aim { target, revision }
                 if revision == self.revision
-                    && self.game.moving
-                    && dx.abs() <= 1.
-                    && dy.abs() <= 1. =>
+                    && !self.game.practice
+                    && !self.game.moving
+                    && self.online() == [true, true]
+                    && (0..2).all(|i| {
+                        (physics::AIM_MIN[i]..=physics::AIM_MAX[i]).contains(&target[i])
+                    }) =>
+            {
+                self.players[seat].aim = target;
+                self.dirty = true;
+            }
+            Input::Sweep {
+                dx,
+                dy,
+                revision,
+                brush,
+            } if revision == self.revision
+                && self.game.moving
+                && dx.abs() <= 1.
+                && dy.abs() <= 1. =>
             {
                 self.stroke = Some((dx, dy));
+                if let Some([x, z, angle]) = brush
+                    && x.hypot(z) <= 0.251
+                    && angle.abs() <= std::f32::consts::PI
+                    && !self.game.telemetry.contact
+                {
+                    // Keep the visual pose for 200 ms, independently of sweep physics.
+                    self.brush = Some(([x, z, angle], self.age + 4));
+                }
             }
             _ => (),
         }
@@ -226,6 +259,7 @@ impl Room {
         self.clock = 900;
         self.sweep = (0., 0.);
         self.stroke = None;
+        self.brush = None;
         self.dirty = true;
     }
 
@@ -283,6 +317,12 @@ impl Room {
     }
 
     fn publish(&mut self, code: &str) {
+        let brush = self
+            .brush
+            .filter(|(_, until)| {
+                self.age <= *until && !self.game.telemetry.contact && self.game.winner.is_none()
+            })
+            .map(|(pose, _)| pose);
         if !self.dirty {
             if self.finished > 0
                 || (!self.started && !self.joined && self.players[0].connection.is_some())
@@ -306,6 +346,7 @@ impl Room {
                         .collect();
                     let packet = json!({
                         "positions": positions,
+                        "brush": brush,
                         "telemetry": self.game.telemetry,
                     })
                     .to_string();
@@ -322,6 +363,8 @@ impl Room {
         let mut state = json!({
             "code": code,
             "game": self.game,
+            "aim": self.players[self.game.turn as usize].aim,
+            "brush": brush,
             "started": self.started,
             "revision": self.revision,
             "reason": self.reason,
@@ -353,7 +396,8 @@ fn sweeping(dx: f32, dy: f32) -> (f32, f32) {
     }
     let diagonal = 2. * dx * dy / (speed * speed);
     let strength = speed.min(1.);
-    (strength * (1. - 0.4 * diagonal.abs()), strength * diagonal)
+    // At 45 degrees retain a quarter of straight carry and full steering.
+    (strength * (1. - 0.75 * diagonal.abs()), strength * diagonal)
 }
 
 fn enter(

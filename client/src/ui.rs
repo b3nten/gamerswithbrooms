@@ -1211,11 +1211,11 @@ impl Ui<'_, '_, '_> {
                 ),
                 (
                     "02  Switch to Shot",
-                    "Tap the arrow above the rock to choose clockwise (CW) or counterclockwise (CCW). Pull back and release. Try 80% power for a draw.",
+                    "Tap the arrow to set curl. Pull back and release. Try 30% for a high guard, 69% for a draw or 80% for the backline.",
                 ),
                 (
                     "03  Sweep",
-                    "Swipe back and forth quickly. Straight strokes add distance. Up-right diagonals add right curl, up-left adds left curl.",
+                    "Sweep straight for distance. Diagonals add less distance and steer the rock. Sweep up-right for right curl or up-left for left curl.",
                 ),
             ]
         };
@@ -1580,6 +1580,32 @@ impl Ui<'_, '_, '_> {
             self.practice(state, session, edge);
         } else {
             self.board(state, edge, menu.expanded);
+            let y = edge + if menu.expanded { 176. } else { 94. };
+            let mine = state.my_turn();
+            let width = if mine {
+                142.
+            } else {
+                268_f32.min(self.w - edge * 2.)
+            };
+            self.rect([edge, y, width, 34.], 10., if mine { MINT } else { NAVY });
+            self.rect([edge + 12., y + 11., 12., 12.], 6., [RED, BLUE][g.turn]);
+            let role = [edge + 32., y, 104., 34.];
+            if mine {
+                self.left(
+                    role,
+                    if g.moving { "YOUR STONE" } else { "YOUR THROW" },
+                    14.,
+                    NAVY,
+                );
+            } else {
+                self.left(role, "SPECTATING", 14., WHITE);
+                self.left(
+                    [edge + 130., y, width - 138., 34.],
+                    player(state, g.turn, 14),
+                    14.,
+                    MINT,
+                );
+            }
         }
         if menu.debug && g.moving {
             let panel = self.rect(
@@ -1629,17 +1655,20 @@ impl Ui<'_, '_, '_> {
         if mine && session.shot && state.available(g.turn) {
             let origin = crate::input::shot_origin(Vec2::new(self.w, self.h));
             let area = [origin.x - 44., origin.y.round() - 75., 88., 42.];
-            let button = self.panel(area, 21., WHITE);
-            self.hit(button, Action::Spin, WHITE);
-            let symbol = self.image([area[0] + 10., area[1] + 9., 24., 24.], &self.art.spin);
+            // Keep the full touch target around the smaller visual control.
+            let button = self.rect(area, 21., Color::NONE);
+            self.hit(button, Action::Spin, Color::NONE);
+            let y = area[1] + 6.;
+            let pill = self.rect([origin.x - 33., y, 66., 30.], 15., WHITE.with_alpha(0.75));
+            let symbol = self.image([origin.x - 25., y + 6., 18., 18.], &self.art.spin);
             if !session.clockwise {
                 self.commands
                     .entity(symbol)
                     .insert(UiTransform::from_scale(Vec2::new(-1., 1.)));
             }
             let label = if session.clockwise { "CW" } else { "CCW" };
-            let text = self.text([area[0] + 35., area[1], 44., 42.], label, 16., SEA);
-            for entity in [button, symbol, text] {
+            let text = self.text([origin.x - 6., y, 33., 30.], label, 13., NAVY);
+            for entity in [button, pill, symbol, text] {
                 self.commands
                     .entity(entity)
                     .insert(crate::input::RotationBadge);
@@ -1651,7 +1680,7 @@ impl Ui<'_, '_, '_> {
         let width = (text.chars().count() as f32 * 8.6 + 32.).min(self.w - 18.);
         let x = (self.w - width) * 0.5;
         let y = if playing && x < 373. {
-            if expanded { 195. } else { 112. }
+            if expanded { 235. } else { 152. }
         } else {
             14.
         };

@@ -1,6 +1,9 @@
 use crate::{
-    BROOM, Frame, HouseTool, Session, Stone,
-    physics::{PracticeEdit, RADIUS, ROCKS_PER_COLOR, TEE, open_spot},
+    BASE_FOV, BROOM, Frame, HouseTool, Session, Stone,
+    physics::{
+        AIM_MAX, AIM_MIN, PracticeEdit, RADIUS, ROCKS_PER_COLOR, TEE, open_spot, release_speed,
+        release_spin,
+    },
     send,
 };
 use bevy::{
@@ -11,10 +14,11 @@ use bevy::{
     window::{PrimaryWindow, WindowFocused},
 };
 use serde_json::json;
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const HOUSE: f32 = 16.25;
 const RELEASE: Vec2 = Vec2::new(0., -20.8);
+const MIN_PULL: f32 = 0.025;
 const ROCK_HEIGHT: f32 = 0.195;
 pub(crate) const SHOT: [f32; 4] = [0., 0.76, 22.42, 0.268];
 const INK: Color = Color::srgb_u8(7, 57, 90);
@@ -27,6 +31,35 @@ impl Plugin for InputPlugin {
         app.init_resource::<Controls>()
             .add_systems(Startup, setup_guide)
             .add_systems(Update, (input, frame, guide, rotation_badge).chain());
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct ShotZoom {
+    progress: f32,
+}
+
+impl ShotZoom {
+    fn advance(&mut self, pulling: bool, dt: f32) {
+        let duration = if pulling { 0.32 } else { -0.2 };
+        self.progress = (self.progress + dt / duration).clamp(0., 1.);
+    }
+
+    fn eased(self) -> f32 {
+        self.progress * self.progress * (3. - 2. * self.progress)
+    }
+
+    fn fov(self) -> f32 {
+        let magnification = 1. + self.eased();
+        2. * ((BASE_FOV * 0.5).tan() / magnification).atan()
+    }
+
+    fn camera(self) -> [f32; 4] {
+        let mut camera = SHOT;
+        // Frame the broom below the scoreboard and the rock above the view buttons.
+        camera[2] += 0.32 * self.eased();
+        camera[3] -= 0.06 * self.eased();
+        camera
     }
 }
 
@@ -44,11 +77,16 @@ impl Screen {
         let house_size = Vec2::new(5.2, if practice { 12.8 } else { 11.8 });
         Self {
             size,
-            focal: size.y / (2. * 0.6_f32.tan()),
+            focal: size.y / (2. * (BASE_FOV * 0.5).tan()),
             house_scale: (size / house_size).min_element(),
             house_center: if practice { 15.1 } else { HOUSE },
             house_size,
         }
+    }
+
+    fn with_zoom(mut self, zoom: ShotZoom) -> Self {
+        self.focal = self.size.y / (2. * (zoom.fov() * 0.5).tan());
+        self
     }
 
     fn ice(&self, pos: Vec2) -> Vec2 {
@@ -79,13 +117,24 @@ pub(super) fn shot_origin(size: Vec2) -> Vec2 {
     Screen::new(size, false).project(&SHOT, RELEASE, ROCK_HEIGHT)
 }
 
-fn stroke_angle(previous: f32, stroke: Vec2) -> f32 {
-    let axis = if stroke.dot(Vec2::from_angle(previous)) < 0. {
-        -stroke
+const HANDLE_RIGHT: f32 = -FRAC_PI_4;
+const HANDLE_LEFT: f32 = -3. * FRAC_PI_4;
+
+fn sweep_yaw(stroke: Vec2, previous: f32) -> f32 {
+    // Ignore tiny reversals and near-axis strokes. Both directions along
+    // a diagonal have the same sign product in sheet coordinates.
+    let delta = stroke.abs();
+    if stroke.length_squared() < 16. || delta.min_element() * 3. <= delta.max_element() {
+        previous
+    } else if stroke.x * stroke.y > 0. {
+        HANDLE_LEFT
     } else {
-        stroke
-    };
-    axis.to_angle()
+        HANDLE_RIGHT
+    }
+}
+
+fn sweep_broom(frame: &mut Frame, stone: Vec2, offset: Vec2, yaw: f32) {
+    piece(frame, BROOM, stone + Vec2::new(0., 0.58) + offset, -yaw, 1.);
 }
 
 #[derive(Clone, Copy)]
@@ -128,7 +177,7 @@ struct Drag {
     id: PointerId,
     position: Vec2,
     angle: f32,
-    speed: f32,
+    power: f32,
     rock: Option<RockDrag>,
 }
 
@@ -137,11 +186,12 @@ struct Controls {
     phase: Option<(u64, bool, bool)>,
     broom: Vec2,
     drag: Option<Drag>,
+    zoom: ShotZoom,
     preview: Option<PracticeEdit>,
     pending: Option<f64>,
     stroke: Vec2,
-    brush_angle: f32,
     brush_offset: Vec2,
+    brush_yaw: f32,
     brushed: f64,
     hint_until: f64,
 }
@@ -152,11 +202,12 @@ impl Default for Controls {
             phase: None,
             broom: Vec2::new(0., TEE),
             drag: None,
+            zoom: default(),
             preview: None,
             pending: None,
             stroke: Vec2::ZERO,
-            brush_angle: 0.,
             brush_offset: Vec2::ZERO,
+            brush_yaw: HANDLE_RIGHT,
             brushed: f64::NEG_INFINITY,
             hint_until: 0.,
         }
@@ -202,6 +253,9 @@ fn input(
         && game.winner.is_none()
         && state.my_turn()
         && (game.practice || game.moving || state.online == [true, true]);
+    if !game.practice && c.phase.is_none_or(|old| old.0 != state.revision) {
+        c.broom = state.aim.into();
+    }
     if !enabled || c.phase != Some(phase) {
         *c = Controls {
             phase: Some(phase),
@@ -213,13 +267,14 @@ fn input(
         pointers.clear();
         return;
     }
-    let screen = Screen::new(window.size(), game.practice);
+    let screen = Screen::new(window.size(), game.practice).with_zoom(c.zoom);
     if c.pending
         .is_some_and(|received| received != session.received)
     {
         c.preview = None;
         c.pending = None;
     }
+    let mut aimed = false;
     for event in pointers.read() {
         let pos = event.location.position;
         match event.action {
@@ -239,7 +294,7 @@ fn input(
                 }
                 if session.shot
                     && !game.moving
-                    && pos.distance(screen.project(&SHOT, RELEASE, ROCK_HEIGHT * 0.5))
+                    && pos.distance(screen.project(&c.zoom.camera(), RELEASE, ROCK_HEIGHT * 0.5))
                         > (screen.size.y * 0.085).max(42.)
                 {
                     c.hint_until = now + 3.5;
@@ -292,9 +347,6 @@ fn input(
             if delta != Vec2::ZERO && !game.telemetry.contact {
                 let motion = Vec2::new(delta.x, -delta.y);
                 c.stroke += motion;
-                if c.stroke.length_squared() >= 1. {
-                    c.brush_angle = stroke_angle(c.brush_angle, c.stroke);
-                }
                 c.brush_offset = (c.brush_offset + motion * (2. / screen.size.min_element()))
                     .clamp_length_max(0.25);
                 c.brushed = now;
@@ -302,36 +354,51 @@ fn input(
             drag.position = pos;
         } else if session.shot {
             drag.angle = (-delta.x / screen.size.x.min(700.) * 0.55).clamp(-0.1745, 0.1745);
-            drag.speed = 6. * (delta.y / (screen.size.y * 0.31).min(260.)).clamp(0., 1.);
+            drag.power = (delta.y / (screen.size.y * 0.31).min(260.)).clamp(0., 1.);
         } else if let Some(rock) = drag.rock {
             let candidate = rock.preview(&screen, &game.stones, pos);
             if candidate.is_some() || !matches!(rock, RockDrag::Move(..)) {
                 c.preview = candidate;
             }
         } else {
-            c.broom = screen
-                .ice(pos)
-                .clamp(Vec2::new(-2.22, 11.), Vec2::new(2.22, 19.2));
+            c.broom = screen.ice(pos).clamp(AIM_MIN.into(), AIM_MAX.into());
+            aimed = true;
         }
         if event.button_just_released(PointerButton::Primary) {
             if let Some(edit) = c.preview {
                 state.edit(edit);
                 c.pending = Some(session.received);
-            } else if !game.moving && session.shot && drag.speed > 0.15 {
+            } else if !game.moving && session.shot && drag.power > MIN_PULL {
                 send(
-                    json!({"type":"throw", "angle":drag.angle, "speed":drag.speed,
+                    json!({"type":"throw", "angle":drag.angle, "speed":release_speed(drag.power),
                     "clockwise":session.clockwise, "revision":state.revision}),
                 );
             }
             c.drag = None;
         }
     }
+    if session.shot && !game.moving {
+        let pulling = c.drag.is_some_and(|drag| drag.power > MIN_PULL);
+        c.zoom.advance(pulling, time.delta_secs());
+    }
+    if !game.practice
+        && !game.moving
+        && !session.shot
+        && ((flush && c.drag.is_some() && c.broom.to_array() != state.aim)
+            || (aimed && c.drag.is_none()))
+    {
+        send(json!({"type":"aim", "target":c.broom.to_array(), "revision":state.revision}));
+    }
     if flush && game.moving && c.stroke != Vec2::ZERO {
         let distance = (screen.size.min_element() * 0.09)
             .max(24.)
             .max(c.stroke.length());
         let stroke = c.stroke / distance;
-        send(json!({"type":"sweep", "dx":stroke.x, "dy":stroke.y, "revision":state.revision}));
+        c.brush_yaw = sweep_yaw(c.stroke, c.brush_yaw);
+        let brush = [c.brush_offset.x, c.brush_offset.y, c.brush_yaw];
+        send(
+            json!({"type":"sweep", "brush":brush, "dx":stroke.x, "dy":stroke.y, "revision":state.revision}),
+        );
         c.stroke = Vec2::ZERO;
     }
 }
@@ -384,21 +451,39 @@ fn frame(
     }
     let camera = if let Some(pos) = chase.filter(|_| game.moving) {
         let gap = (22.65 + pos.y).min(2.8);
-        if !game.telemetry.contact && now - controls.brushed < 0.2 {
-            piece(
-                &mut frame,
-                BROOM,
-                pos + Vec2::new(0., 0.58) + controls.brush_offset,
-                -controls.brush_angle,
-                1.,
-            );
+        let brush = if state.my_turn() {
+            (now - controls.brushed < 0.2).then_some((controls.brush_offset, controls.brush_yaw))
+        } else {
+            state
+                .brush
+                .filter(|_| now - session.received < 0.2)
+                .map(|pose| {
+                    let old = session
+                        .previous
+                        .as_ref()
+                        .and_then(|s| s.brush)
+                        .unwrap_or(pose);
+                    let offset = Vec2::from_slice(&old).lerp(Vec2::from_slice(&pose), mix);
+                    (offset, pose[2])
+                })
+        };
+        if let Some((offset, yaw)) = brush
+            && !game.telemetry.contact
+        {
+            sweep_broom(&mut frame, pos, offset, yaw);
         }
         [pos.x, gap * 0.59, gap - pos.y, 0.32]
     } else if session.shot && !game.moving {
         if state.available(game.turn) {
-            piece(&mut frame, slots[game.turn], RELEASE, 0., 1.);
+            piece(
+                &mut frame,
+                slots[game.turn],
+                RELEASE,
+                release_spin(session.clockwise),
+                1.,
+            );
         }
-        SHOT
+        controls.zoom.camera()
     } else {
         [
             0.,
@@ -421,14 +506,21 @@ fn frame(
             crate::perspective()
         };
     }
+    if let Projection::Perspective(lens) = &mut **projection {
+        lens.fov = controls.zoom.fov();
+    }
     frame.0[..4].copy_from_slice(&camera);
     if !game.moving && session.tool == HouseTool::Aim && controls.preview.is_none() {
         piece(
             &mut frame,
             BROOM,
-            controls.broom,
+            if state.my_turn() {
+                controls.broom
+            } else {
+                state.aim.into()
+            },
             0.,
-            if session.shot { 2. } else { 1. },
+            1.,
         );
     }
 }
@@ -491,7 +583,13 @@ fn setup_guide(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             BorderColor::all(INK),
         ));
     }
-    let dashes = images.add(texture(2, 8, |_, y| if y < 3 { INK } else { Color::NONE }));
+    let dashes = images.add(texture(2, 8, |_, y| {
+        if y < 3 {
+            INK.with_alpha(0.58)
+        } else {
+            Color::NONE
+        }
+    }));
     commands.spawn((
         overlay(Guide::Dashes, -3),
         absolute.clone(),
@@ -501,20 +599,20 @@ fn setup_guide(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             stretch_value: 1.,
         }),
     ));
-    let arrow = images.add(texture(28, 22, |x, y| {
-        let x = (x as f32 - 13.5).abs();
-        let y = y as f32 - 1.5;
-        let edge = (14. * x - 12. * y) / 14_f32.hypot(12.);
-        let distance = edge.max((y - 14.).min(x - 4.)).max(y - 19.);
-        let fill = Color::srgb_u8(255, 195, 66);
-        fill.mix(&INK, (distance + 1.5).clamp(0., 1.))
-            .with_alpha((1.5 - distance).clamp(0., 1.))
+    let arrow = images.add(texture(18, 16, |x, y| {
+        let x = (x as f32 - 8.5).abs();
+        let y = y as f32 - 1.;
+        let edge = (10. * x - 7.5 * y) / 12.5;
+        let distance = edge.max((y - 10.).min(x - 2.5)).max(y - 13.5);
+        let fill = Color::srgb_u8(255, 221, 143);
+        fill.mix(&INK, (distance + 1.).clamp(0., 1.))
+            .with_alpha(0.8 * (1. - distance).clamp(0., 1.))
     }));
     commands.spawn((
         overlay(Guide::Arrow, -2),
         absolute.clone(),
         ImageNode::new(arrow).with_mode(NodeImageMode::Sliced(TextureSlicer {
-            border: [0., 0., 18., 2.].into(),
+            border: [0., 0., 12., 2.].into(),
             ..default()
         })),
     ));
@@ -564,7 +662,8 @@ fn guide(
             .state
             .as_ref()
             .is_some_and(|state| state.game.practice),
-    );
+    )
+    .with_zoom(controls.zoom);
     let now = time.elapsed_secs_f64();
     let active = session.state.as_ref().filter(|s| {
         session.loaded && !session.blocked && s.started && s.game.winner.is_none() && s.my_turn()
@@ -574,7 +673,7 @@ fn guide(
     let pull = controls.drag.filter(|_| shot);
     let strength = (1. - (now - controls.brushed) / 0.24).clamp(0., 1.) as f32;
     let project = |point, height| screen.project(&frame.0, point, height);
-    let start = shot_origin(screen.size);
+    let start = project(RELEASE, ROCK_HEIGHT);
     let mut aim = Vec2::ZERO;
     let mut rotation = Rot2::IDENTITY;
     let mut length = 0.;
@@ -582,8 +681,8 @@ fn guide(
         let z = controls.broom.y;
         aim = project(Vec2::new(drag.angle.tan() * (z - RELEASE.y), z), 0.) - start;
         rotation = Rot2::radians(aim.x.atan2(-aim.y));
-        length = aim.length() * drag.speed / 6.;
-        power.set_if_neq(Text::new(format!("{:.1}%", drag.speed / 0.06)));
+        length = aim.length() * drag.power;
+        power.set_if_neq(Text::new(format!("{:.1}%", drag.power * 100.)));
     }
     for (part, mut node, mut transform, mut visibility, mut border) in &mut parts {
         let show = active.is_some()
@@ -624,7 +723,7 @@ fn guide(
             ),
             Guide::Arrow => (
                 start + rotation * Vec2::new(0., -0.5 * length - 0.5),
-                Vec2::new(28., length + 3.),
+                Vec2::new(18., length + 3.),
                 rotation,
             ),
             Guide::Power => (
@@ -654,13 +753,14 @@ fn guide(
 
 fn rotation_badge(
     controls: Res<Controls>,
-    mut badges: Query<&mut UiTransform, With<RotationBadge>>,
+    mut badges: Query<&mut Visibility, With<RotationBadge>>,
 ) {
-    let offset = px(if controls.drag.is_some() { -102. } else { 0. });
     for mut badge in &mut badges {
-        if badge.translation.x != offset {
-            badge.translation.x = offset;
-        }
+        badge.set_if_neq(if controls.drag.is_some() || controls.zoom.progress > 0. {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
     }
 }
 
@@ -715,12 +815,78 @@ mod tests {
     }
 
     #[test]
-    fn brush_follows_sheet_direction_without_flipping_on_return() {
-        for stroke in [Vec2::X, Vec2::Y, Vec2::ONE, Vec2::new(1., -1.)] {
-            let angle = stroke_angle(0., stroke);
-            let axis = Quat::from_rotation_y(angle) * Vec3::X;
-            assert!(Vec2::new(axis.x, -axis.z).abs_diff_eq(stroke.normalize(), 1e-5));
-            assert_eq!(stroke_angle(angle, -stroke), angle);
+    fn sweep_handle_tracks_the_diagonal_and_holds_through_horizontal_strokes() {
+        let mut yaw = HANDLE_RIGHT;
+        for (stroke, expected) in [
+            (Vec2::new(30., 0.), HANDLE_RIGHT),
+            (Vec2::new(30., 30.), HANDLE_LEFT),
+            (Vec2::new(-30., -30.), HANDLE_LEFT),
+            (Vec2::new(30., -4.), HANDLE_LEFT),
+            (Vec2::new(-30., 0.), HANDLE_LEFT),
+            (Vec2::new(-1., 1.), HANDLE_LEFT),
+            (Vec2::new(-30., 30.), HANDLE_RIGHT),
+            (Vec2::new(30., -30.), HANDLE_RIGHT),
+            (Vec2::new(-30., -3.), HANDLE_RIGHT),
+        ] {
+            yaw = sweep_yaw(stroke, yaw);
+            assert_eq!(yaw, expected);
+        }
+    }
+
+    #[test]
+    fn brush_head_moves_ahead_of_the_rock_with_the_handle_trailing() {
+        let mut frame = Frame([0.; crate::FRAME_SIZE]);
+        let stone = Vec2::new(0.1, 12.);
+        let slot = 4 + 4 * BROOM;
+        for yaw in [HANDLE_LEFT, HANDLE_RIGHT] {
+            for offset in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                let offset = 0.25 * offset;
+                sweep_broom(&mut frame, stone, offset, yaw);
+                let head = Vec2::from_slice(&frame.0[slot..]);
+                assert!(head.abs_diff_eq(stone + Vec2::new(0., 0.58) + offset, 1e-5));
+                assert!(head.y > stone.y);
+                let shaft = Quat::from_rotation_y(-frame.0[slot + 2]) * Vec3::X;
+                assert!(shaft.z > 0.);
+                assert_eq!(shaft.x > 0., yaw == HANDLE_RIGHT);
+            }
+        }
+    }
+
+    #[test]
+    fn pull_zoom_is_time_based_and_reversible() {
+        for fps in [30, 60, 120] {
+            let mut zoom = ShotZoom::default();
+            for _ in 0..fps / 10 {
+                zoom.advance(true, 1. / fps as f32);
+            }
+            assert!((zoom.progress - 0.3125).abs() < 1e-5);
+            assert!(zoom.fov() < BASE_FOV);
+            zoom.advance(true, 1.);
+            assert_eq!(zoom.progress, 1.);
+            zoom.advance(false, 1.);
+            assert_eq!(zoom.camera(), SHOT);
+            assert!((zoom.fov() - BASE_FOV).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn zoom_keeps_the_broom_and_delivery_in_frame() {
+        let zoom = ShotZoom { progress: 1. };
+        for size in [
+            Vec2::new(390., 780.),
+            Vec2::new(1100., 780.),
+            Vec2::new(844., 390.),
+        ] {
+            let normal = Screen::new(size, false);
+            let screen = Screen::new(size, false).with_zoom(zoom);
+            assert!((screen.focal / normal.focal - 2.).abs() < 1e-5);
+            let camera = zoom.camera();
+            for target in [Vec2::from(AIM_MIN), Vec2::from(AIM_MAX)] {
+                let tip = screen.project(&camera, target, 0.);
+                assert!(tip.x > 0. && tip.x < size.x && tip.y > 0.2 * size.y);
+            }
+            let rock = screen.project(&camera, RELEASE, 0.);
+            assert!(rock.y < 0.8 * size.y);
         }
     }
 
