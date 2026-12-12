@@ -86,6 +86,15 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel = select(0.105 + 0.72 * pow(1. - clamp(dot(normal, eye), 0., 1.), 2.45), 0., ortho);
     let glaze_weight = 1. - 0.78 * house;
     var ambient = mix(surface + crystal * glaze_weight, mirror, fresnel * glaze_weight);
+    if mars.w < -1.5 {
+        let edge = max(abs(point.x) - lines.x, abs(point.y) - 22.85);
+        let sand = smoothstep(0.14, 1.1, edge + (grading - 0.5) * 0.86 + 0.23 * flecks);
+        let glint = max(0., dot(reflected, mars.xyz));
+        let base = surface + (crystal + vec3(0.042,0.17,0.21)) * glaze_weight;
+        let ice = mix(base, mirror * 1.24, fresnel * glaze_weight);
+        let sun = vec3(1.,0.58,0.24) * (1.8 * pow(glint,485.) + 0.17 * pow(glint,38.));
+        return vec4(mix(ice + sun * glaze_weight, vec3(0.56,0.34,0.17) * (0.7 + flecks), sand),1.);
+    }
     if mars.w < -0.5 {
         let neon = mix(vec3(0.01, 0.48, 1.), vec3(1., 0.025, 0.24), smoothstep(-1., 1., point.x));
         let curb = exp(-2.4 * abs(abs(point.x) - 3.52));

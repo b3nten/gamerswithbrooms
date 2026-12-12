@@ -14,7 +14,7 @@ struct Capture {
 }
 
 const SHOT: [f32; 4] = crate::input::SHOT;
-const VIEWS: [(&str, Vec3, Vec3, f32); 8] = [
+const VIEWS: [(&str, Vec3, Vec3, f32); 11] = [
     (
         "lake",
         Vec3::new(-2.45, 1.35, -8.45),
@@ -63,6 +63,24 @@ const VIEWS: [(&str, Vec3, Vec3, f32); 8] = [
         Vec3::new(9.6, 0.97, -15.5),
         0.64,
     ),
+    (
+        "wreck",
+        Vec3::new(-0.55, 1.45, 14.2),
+        Vec3::new(-6.4, 1.5, 9.),
+        0.83,
+    ),
+    (
+        "crash",
+        Vec3::new(0., 1.34, 0.22),
+        Vec3::new(6., 1.55, -5.),
+        0.9,
+    ),
+    (
+        "rubble",
+        Vec3::new(2.21, 1.19, 12.14),
+        Vec3::new(5.2, 0.49, 9.24),
+        0.78,
+    ),
 ];
 
 pub fn run() {
@@ -79,7 +97,7 @@ pub fn run() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Curling | 1-8 views · Space capture".into(),
+                        title: "Curling | 1–9, 0, R views · Space capture".into(),
                         resolution: (1600, 900).into(),
                         ..default()
                     }),
@@ -100,6 +118,8 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAsset
         crate::map::Map::Mars
     } else if args.next_if(|arg| arg == "nyc").is_some() {
         crate::map::Map::Nyc
+    } else if args.next_if(|arg| arg == "desert").is_some() {
+        crate::map::Map::Desert
     } else {
         crate::map::Map::Lake
     };
@@ -123,10 +143,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAsset
         waiting,
         frame: 0,
         retries: 0,
-        angle: VIEWS
-            .iter()
-            .position(|entry| entry.0 == view)
-            .expect("Use lake, shot, fire, house, ice, cabin, valley or taxi"),
+        angle: VIEWS.iter().position(|entry| entry.0 == view).expect(
+            "Use lake, shot, fire, house, ice, cabin, valley, taxi, wreck, crash or rubble",
+        ),
         output: args.next(),
     });
 }
@@ -147,6 +166,9 @@ fn capture(
         KeyCode::Digit6,
         KeyCode::Digit7,
         KeyCode::Digit8,
+        KeyCode::Digit9,
+        KeyCode::Digit0,
+        KeyCode::KeyR,
     ]
     .into_iter()
     .enumerate()

@@ -15,6 +15,23 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let local = (input.uv - 0.5) * vec2(3.3, -3.3);
     let distance = length(local);
     let color = source.rgb * (0.14 * exp(-3.4 * distance) + 0.51 * exp(-10. * distance));
+    if source.w > 2.5 {
+        let h = 1. - input.uv.y;
+        let flow = vec2(local.x * 3. - h * 4., h * 9. - globals.time * 0.56 + input.world_position.z * 0.27);
+        let curl = noise(flow * 0.8);
+        let cloud = noise(flow + 1.6 * curl) * 0.63 + noise(flow * 3.2 + curl) * 0.27 + noise(flow * 8.) * 0.1;
+        let axis = local.x - h * 0.81 + (curl - 0.5) * (0.25 + h);
+        let radius = 0.075 + h * 0.65;
+        let opacity = smoothstep(0.05, 0.82, cloud + 0.34 - 0.57 * abs(axis) / radius);
+        let fade = smoothstep(0., 0.06, h) * (1. - smoothstep(0.38, 1., h));
+        let smoke = source.rgb * (1.6 - cloud) + vec3(0.54,0.23,0.09) * h * h;
+        let heat = noise(flow * 4. + 2. * cloud + vec2(0., -globals.time * 1.8));
+        let flicker = noise(flow * vec2(16., 8.) + 2. * heat - vec2(0., globals.time * 3.));
+        let tongue = 1. - smoothstep(0.012, 0.064, h + abs(axis) * 0.52 - heat * 0.062 - flicker * 0.032);
+        let flame = vec3(1.,0.14,0.008) * (1. + 2. * heat) + vec3(1.,0.7,0.15) * tongue * tongue;
+        let fire = tongue * smoothstep(0.,0.025,h);
+        return vec4(mix(smoke,flame,fire), max(fire, opacity * fade * 0.94));
+    }
     if source.w > 1.5 {
         let air = globals.time;
         let rise = (1. - input.uv.y) * 5. - 0.1;

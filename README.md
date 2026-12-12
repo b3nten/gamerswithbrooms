@@ -46,7 +46,15 @@ The server integrates the sheet at 120 Hz with two collision substeps, using the
 
 ## Maps
 
-Choose **Lake** (the default), **Mars** or **NYC** under **Create** or **Practice**. The server stores the selection with the room and sends it to guests and reconnecting players. All maps use the same sheet dimensions and curling physics.
+Choose **Lake** (the default), **Mars**, **NYC** or **Desert** under **Create** or **Practice**. The server stores the selection with the room and sends it to guests and reconnecting players. All maps use the same sheet dimensions and curling physics.
+
+### Desert
+
+![Delivery between burning wrecks in a desert district](previews/desert-shot.jpg)
+
+The ice runs through the sand in a [fictional Middle Eastern district](previews/desert-valley.jpg). Wrecked tanks, a crashed helicopter and [piles of shattered masonry](previews/desert-rubble.jpg) flank the sheet. The mirror camera picks up the fires, smoke and afternoon sun.
+
+Run `python3 tools/desert.py` with Python 3.10+, NumPy and Pillow to regenerate the scene. The generator bakes contact shading into vertex colors and generates matching color and normal maps for the weathered surfaces. If moving the wrecks, update the flame positions in `LakeAssets::desert` too.
 
 ### NYC · Broadway
 
@@ -74,7 +82,7 @@ Rebuild the terrain, rovers, habitats and lighting textures with `blender --back
 
 ### Native preview
 
-Run from the workspace root without the game server. Use **1–8** for lake, shot, fire, house, ice, cabin, valley and taxi, and **Space** to save a PNG to the working directory. A view name and output path capture one frame and exit:
+Run from the workspace root without the game server. Use **1–9**, **0** and **R** for lake, shot, fire, house, ice, cabin, valley, taxi, wreck, crash and rubble, and **Space** to save a PNG to the working directory. A view name and output path capture one frame and exit:
 
 ```sh
 cargo run -p client --example lake
@@ -82,6 +90,7 @@ cargo run -p client --example lake -- shot shot.png
 cargo run -p client --example lake -- mars shot mars.png
 cargo run -p client --example lake -- nyc shot nyc.png
 cargo run -p client --example lake -- nyc taxi taxi.png
+cargo run -p client --example lake -- desert valley desert.png
 ```
 
 [Delivery](previews/shot.jpg) · [Lake](previews/lake.jpg) · [Cabin](previews/cabin.jpg) · [Overhead](previews/house.jpg)

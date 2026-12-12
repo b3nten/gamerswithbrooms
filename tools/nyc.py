@@ -1,13 +1,12 @@
 """Generate Broadway's single indexed glTF primitive and shared texture atlas."""
 
 import itertools
-import json
 import random
-import struct
 from math import cos, pi, sin, tau
 from pathlib import Path
 
 import numpy as np
+from mesh_export import export
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 root = Path(__file__).resolve().parents[1] / "assets/nyc"
@@ -1016,62 +1015,9 @@ for side in [-1, 1]:
         tube(x, 0.61, z, 0.029, 0.02, "8a2510", n=16)
 
 
-def export(name):
-    data = np.array(vertices, dtype="<f4")
-    # Smooth adjacent loft sections while retaining hard edges on stamped trim.
-    triangles = data[np.array(indices).reshape(-1, 6)[:, :3], :3]
-    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
-    normals = np.repeat(normals, 4, axis=0)
-    if name == "taxi.glb":
-        smooth = data[:, 8] >= 5 / 8
-        _, groups = np.unique(data[smooth][:, [0, 1, 2, 8]], axis=0, return_inverse=True)
-        average = np.zeros((groups.max() + 1, 3))
-        np.add.at(average, groups, normals[smooth])
-        normals[smooth] = average[groups]
-        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
-    binary = bytearray()
-    views, accessors = [], []
-
-    def add(array, kind, component=5126):
-        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": array.nbytes})
-        binary.extend(array.tobytes())
-        accessors.append(
-            {"bufferView": len(views) - 1, "componentType": component, "count": len(array), "type": kind}
-        )
-        return len(views) - 1
-
-    attrs = {
-        "POSITION": add(data[:, :3], "VEC3"),
-        "TEXCOORD_0": add(data[:, 3:5], "VEC2"),
-        "COLOR_0": add(np.rint(data[:, 5:] * 255).astype("u1"), "VEC4", 5121),
-    }
-    accessors[attrs["COLOR_0"]]["normalized"] = True
-    attrs["NORMAL"] = add(normals, "VEC3")
-    accessors[0].update(min=data[:, :3].min(0).tolist(), max=data[:, :3].max(0).tolist())
-    primitive = {"attributes": attrs, "indices": add(np.array(indices, dtype="<u4"), "SCALAR", 5125)}
-    doc = {
-        "asset": {"version": "2.0"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0}],
-        "meshes": [{"primitives": [primitive]}],
-        "buffers": [{"byteLength": len(binary)}],
-        "bufferViews": views,
-        "accessors": accessors,
-    }
-    header = json.dumps(doc).encode()
-    header += b" " * (-len(header) % 4)
-    with (root / name).open("wb") as f:
-        f.write(struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A))
-        f.write(header)
-        f.write(struct.pack("<I4s", len(binary), b"BIN\0"))
-        f.write(binary)
-
-
-export("broadway.glb")
+export(root / "broadway.glb", vertices, indices)
 vertices.clear()
 indices.clear()
 frame(0, 0)
 taxi()
-export("taxi.glb")
+export(root / "taxi.glb", vertices, indices, smooth_trim=True)

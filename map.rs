@@ -7,4 +7,5 @@ pub enum Map {
     Lake,
     Mars,
     Nyc,
+    Desert,
 }

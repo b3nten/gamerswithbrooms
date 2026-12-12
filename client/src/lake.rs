@@ -183,7 +183,11 @@ impl Material for Glow {
         "lake/glow.wesl".into()
     }
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Add
+        if self.source.w > 2.5 {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Add
+        }
     }
 }
 
@@ -288,7 +292,15 @@ pub fn view_layers() -> RenderLayers {
 // One direction for the sun disc, the shadow map and the highlight on the ice.
 const MARS_SUN: Vec3 = Vec3::new(-0.79, 0.35, -1.);
 
+const DESERT_SUN: Vec3 = Vec3::new(0.34, 0.38, -1.);
 pub fn fog(map: Map) -> DistanceFog {
+    if map == Map::Desert {
+        return DistanceFog {
+            color: Color::srgb_u8(255, 192, 132),
+            falloff: FogFalloff::ExponentialSquared { density: 0.014 },
+            ..default()
+        };
+    }
     if map == Map::Mars {
         return DistanceFog {
             color: Color::srgb_u8(213, 122, 105),
@@ -353,6 +365,7 @@ pub struct LakeAssets<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     water: ResMut<'w, Assets<Lake>>,
     skies: ResMut<'w, Assets<Sky>>,
+    surfaces: ResMut<'w, Assets<StandardMaterial>>,
     street: ResMut<'w, Assets<Broadway>>,
     drift: ResMut<'w, Assets<Drift>>,
     flurries: ResMut<'w, Assets<Flurries>>,
@@ -807,6 +820,122 @@ impl LakeAssets<'_, '_> {
         root
     }
 
+    fn desert(
+        &mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        loading: &mut Vec<UntypedHandle>,
+    ) -> Entity {
+        let mesh: Handle<Mesh> = assets.load(
+            GltfAssetLabel::Primitive {
+                mesh: 0,
+                primitive: 0,
+            }
+            .from_asset("desert/quarter.glb"),
+        );
+        let surface_texture = |path: &'static str, srgb: bool| -> Handle<Image> {
+            assets
+                .load_builder()
+                .with_settings(move |s: &mut ImageLoaderSettings| {
+                    s.is_srgb = srgb;
+                    s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                        address_mode_u: ImageAddressMode::Repeat,
+                        address_mode_v: ImageAddressMode::Repeat,
+                        ..ImageSamplerDescriptor::linear()
+                    });
+                })
+                .load(path)
+        };
+        let grit = surface_texture("desert/grit.png", true);
+        let relief = surface_texture("desert/relief.png", false);
+        loading.extend([
+            mesh.clone().untyped(),
+            grit.clone().untyped(),
+            relief.clone().untyped(),
+        ]);
+        let root = commands
+            .spawn((
+                Name::new("Desert"),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(self.surfaces.add(StandardMaterial {
+                base_color_texture: Some(grit),
+                normal_map_texture: Some(relief),
+                perceptual_roughness: 0.88,
+                ..default()
+            })),
+            ChildOf(root),
+        ));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb_u8(190, 208, 255),
+            brightness: 570.,
+            ..default()
+        });
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 20000.,
+                color: Color::srgb_u8(255, 195, 132),
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_translation(DESERT_SUN).looking_at(Vec3::ZERO, Vec3::Y),
+            CascadeShadowConfigBuilder {
+                num_cascades: 1,
+                maximum_distance: 45.,
+                ..default()
+            }
+            .build(),
+            ChildOf(root),
+        ));
+        let flame = self.meshes.add(campfire());
+        let fire = self.fire.add(Campfire {});
+        let column = self.meshes.add(Rectangle::new(1., 1.));
+        let smoke = self.glow.add(Glow {
+            source: Vec4::new(0.07, 0.052, 0.048, 3.),
+        });
+        for (x, y, z, size) in [
+            (-6.29, 1.59, 9.62, 1.68),
+            (8.12, 0.91, -2.51, 1.8),
+            (-5.4, 1.52, -16.64, 1.46),
+            (10., 0.8, -27., 2.),
+            (-13., 0.8, -30., 3.),
+        ] {
+            let pos = Vec3::new(x, y, z);
+            commands.spawn((
+                Mesh3d(flame.clone()),
+                MeshMaterial3d(fire.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::splat(size)),
+                Aabb::from_min_max(Vec3::splat(-1.5), Vec3::splat(3.)),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+            commands.spawn((
+                PointLight {
+                    intensity: 112000.,
+                    range: 5.,
+                    color: Color::srgb_u8(255, 86, 15),
+                    ..default()
+                },
+                Transform::from_translation(pos + Vec3::Y * 0.6),
+                ChildOf(root),
+            ));
+            commands.spawn((
+                Halo,
+                Mesh3d(column.clone()),
+                MeshMaterial3d(smoke.clone()),
+                Transform::from_translation(pos + Vec3::Y * 6. * size)
+                    .with_scale(Vec3::new(10., 12., 1.) * size),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
+        root
+    }
+
     fn broadway(
         &mut self,
         commands: &mut Commands,
@@ -948,6 +1077,7 @@ impl LakeAssets<'_, '_> {
     ) -> Vec<UntypedHandle> {
         let mut loading = Vec::new();
         let (root, lights) = match map {
+            Map::Desert => (self.desert(commands, assets, &mut loading), [Vec4::ZERO; 7]),
             Map::Nyc => (
                 self.broadway(commands, assets, &mut loading),
                 [Vec4::ZERO; 7],
@@ -962,8 +1092,14 @@ impl LakeAssets<'_, '_> {
         for mut camera in &mut self.camera {
             *camera = fog(map);
         }
-        // Negative selects Broadway, positive values select Mars and its dome glass.
-        let mars = MARS_SUN.normalize().extend(match map {
+        // The fourth component selects the sky and ice treatment.
+        let sun = if map == Map::Desert {
+            DESERT_SUN
+        } else {
+            MARS_SUN
+        };
+        let mars = sun.normalize().extend(match map {
+            Map::Desert => -2.,
             Map::Nyc => -1.,
             Map::Lake => 0.,
             Map::Mars => 1.,
@@ -1010,7 +1146,7 @@ impl LakeAssets<'_, '_> {
             } else {
                 inclusions.clone()
             },
-            inclusions,
+            inclusions: inclusions.clone(),
             glaze: texture("lake/glaze.png", false),
             reflection,
             lines: Vec4::new(physics::SIDE, physics::TEE, physics::HOUSE, physics::HOG),
@@ -1018,7 +1154,7 @@ impl LakeAssets<'_, '_> {
             mars,
         });
         // Match the street opening. A full lake plane would cover the wet asphalt.
-        let (width, length) = if map == Map::Nyc {
+        let (width, length) = if matches!(map, Map::Nyc | Map::Desert) {
             (7., 48.)
         } else {
             (130., 130.)
@@ -1039,12 +1175,14 @@ impl LakeAssets<'_, '_> {
             return loading;
         }
         let sky_settings = Sky {
-            stars: if map == Map::Mars {
+            stars: if matches!(map, Map::Mars | Map::Desert) {
                 texture("mars/dust.png", false)
             } else {
                 texture("lake/sky.png", true)
             },
-            atmosphere: if map == Map::Mars {
+            atmosphere: if map == Map::Desert {
+                inclusions.clone()
+            } else if map == Map::Mars {
                 texture("mars/earth.png", true)
             } else {
                 texture("lake/aurora.png", false)
@@ -1055,6 +1193,8 @@ impl LakeAssets<'_, '_> {
             let mut glass = sky_settings.clone();
             glass.mars.w = 2.;
             commands.insert_resource(DomeGlass(self.skies.add(glass)));
+        }
+        if matches!(map, Map::Mars | Map::Desert) {
             let plume = self.meshes.add(Rectangle::new(13., 2.2));
             let dust = self.drift.add(Drift {
                 dust: sky_settings.stars.clone(),

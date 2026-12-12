@@ -919,18 +919,25 @@ impl Ui<'_, '_, '_> {
                 y + 144.
             };
             self.left([x, top, 54., 40.], "Map", 14., INK);
-            let tile = (width - 70.) / 3.;
-            for (i, (map, name)) in [(Map::Lake, "Lake"), (Map::Mars, "Mars"), (Map::Nyc, "NYC")]
-                .into_iter()
-                .enumerate()
+            let tile = (width - 72.) / 4.;
+            for (i, (map, name)) in [
+                (Map::Lake, "Lake"),
+                (Map::Mars, "Mars"),
+                (Map::Nyc, "NYC"),
+                (Map::Desert, "Desert"),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let active = menu.map == map;
                 self.button(
-                    [x + 54. + i as f32 * (tile + 8.), top, tile, 40.],
+                    [x + 54. + i as f32 * (tile + 6.), top, tile, 40.],
                     Action::SetMap(map),
                     name,
                     if active {
-                        if map == Map::Nyc {
+                        if map == Map::Desert {
+                            rgb(0x99511e)
+                        } else if map == Map::Nyc {
                             rgb(0x912375)
                         } else if map == Map::Mars {
                             rgb(0xb54224)
@@ -941,7 +948,7 @@ impl Ui<'_, '_, '_> {
                         ICE
                     },
                     if active { WHITE } else { INK },
-                    15.,
+                    (tile / 3.8).min(15.),
                 );
             }
         }

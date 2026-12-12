@@ -49,6 +49,16 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let azimuth = atan2(ray.x, -ray.z);
     let altitude = asin(clamp(ray.y, -1., 1.));
     let uv = vec2(0.5 + azimuth * 0.15915494, 0.5 - altitude * 0.31830989);
+    if mars.w < -1.5 {
+        let wind = vec2(globals.time * 0.001, 0.);
+        let cloud = textureSampleLevel(stars, sky_sampler, uv * vec2(3.,6.) + wind, 0.).r;
+        let wisps = textureSampleLevel(stars, sky_sampler, uv * vec2(9.,24.) + wind, 0.).r;
+        let d = distance(ray, mars.xyz);
+        let dust = vec3(1.4,0.77,0.39);
+        let sky = mix(dust, vec3(0.095,0.26,0.42), smoothstep(-0.09,0.74,ray.y + cloud * 0.19 - 0.1));
+        let light = vec3(1.,0.69,0.32) * (0.14 / (d + 0.03) + 12. * (1. - smoothstep(0.023,0.026,d)));
+        return vec4(sky + light + vec3(0.46,0.32,0.22) * smoothstep(0.51,0.87,cloud * 0.75 + wisps * 0.25),1.);
+    }
     if glass {
         let fresnel = pow(1. - clamp(abs(dot(incoming, normal)), 0., 1.), 3.);
         let skyline = 0.13 + 0.04 * sin(azimuth * 13.) + 0.017 * sin(azimuth * 29.);
