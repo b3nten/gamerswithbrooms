@@ -52,7 +52,7 @@ def sky_visibility(position, normal, uv, faces, img):
     return 1 - (shade/weight)[:,None]**1.3*np.array([.69,.57,.41])
 
 
-def save(name, geometry, img):
+def save(name, geometry, img, uri=None):
     pos, normal, color, uv, faces = geometry.arrays()
     if not geometry.cards:
         color *= sky_visibility(pos,normal,uv,faces,img)
@@ -93,7 +93,12 @@ def save(name, geometry, img):
     attrs = dict(POSITION=attr(p, min=lo.tolist(), max=hi.tolist()), NORMAL=attr(yup(normal)),
                  TEXCOORD_0=attr(uv), COLOR_0=attr(np.rint(rgba * 255), 'u1', normalized=True))
     primitive = dict(attributes=attrs, indices=attr(faces.ravel(), '<u2'), material=0)
-    texture = dict(name=name + '_rime', mimeType='image/png', bufferView=view(png(img)))
+    # Share one texture handle between species at each level of detail.
+    texture = dict(name=name + '_rime', mimeType='image/png')
+    if uri:
+        texture['uri'] = uri
+    else:
+        texture['bufferView'] = view(png(img))
     mat = dict(name=name + '_winter', doubleSided=True, alphaMode='MASK', alphaCutoff=.43,
                pbrMetallicRoughness=dict(baseColorTexture=dict(index=0), metallicFactor=0., roughnessFactor=.83))
     doc = dict(asset=dict(version='2.0', generator='Lake Forest'), scene=0, scenes=[dict(nodes=[0])],
@@ -300,7 +305,7 @@ def spray(mesh, root, end, width, axis, light, texture, arch=0, fold=False):
 
 
 def drift(mesh, rng, path, width, depth, light, rings):
-    n = 8 if rings > 5 else 6
+    n = 5 if rings > 3 else 4
     previous = []
     phase = rng.uniform(0,tau)
     lobes = rng.uniform(2.6,4.2)
@@ -356,23 +361,23 @@ def bough(mesh, rng, base, heading, length, tier, spruce, small, wind):
     def at(t):
         height = (bow*4*t*(1-t)-drop*t + hook*(t**5-t))
         return base + length*(t*d + skew*t*t*a + height*up)
-    if not small:
-        bark(mesh,[at(t) for t in (0,.24,.53,.81)],
-             [.052*scale,.036*scale,.021*scale,.009*scale],4,[.31,.43,.59,.74])
+    if not small and tier < .68:
+        bark(mesh,[at(t) for t in (0,.43,.81)],
+             [.052*scale,.031*scale,.009*scale],3,[.31,.49,.74])
     breadth = (.287 if spruce else .337)*scale*rand(.87,1.13)
     if not small or rng.random() < .64:
         start = rand(.105,.26)
         stop = rand(.84,1.026)
         def bank(t):
             return at(start+(stop-start)*t) + up*scale*(.087+.042*sin(t*3.14))
-        rings = 3 if small else round(5+5*scale)
+        rings = 2 if small else round(3+2*scale)
         drift(mesh,rng,bank,breadth*load,.198*load*scale,shade,rings)
     for t in (.08,.36,.64):
         stop = min(1.03,t+.51)
         spray(mesh,at(t),at(stop),breadth*1.14,a+rand(-.64,.64)*up,tint*(.65+.47*t),
               rng.choice((0,1)),bow*(stop-t)**2*length)
     for side in (-1,1):
-        count = max(3,round((5.5 if small else 9.7)*scale))
+        count = max(3,round((3.8 if small else 6.9)*scale))
         for j in range(count):
             t = .07+.807*(j+rand(.05,.94))/count
             size = min((.18+.49*scale)*rand(.8,1.26)*(1-.49*t**3),length*(1.16-t))
@@ -388,19 +393,14 @@ def bough(mesh, rng, base, heading, length, tier, spruce, small, wind):
             arch = size*(rand(.03,.15) if spruce else rand(-.07,.09))
             powder = not small and j%2 == 0 and rng.random() < (.51 if spruce else .625)
             texture = 1 if powder or rng.random() < .38 else rng.choice((0,2))
-            spray(mesh,root,end,size*rand(.26,.406),axis,light,texture,arch,not small and j%2 == 0)
-            if small:
-                continue
-            root2 = .49*root + .51*end + arch*up
-            tip = end + size*(d*rand(-.17,.27)+side*a*rand(-.13,.22)-up*rand(.095,.59 if spruce else .36))
-            spray(mesh,root2,tip,size*rand(.15,.27),up+d*rand(-.94,.67),light*.9,rng.choice((0,2)))
-            if powder:
-                def tuft(u):
-                    v = .185 + .714*u
-                    return root*(1-v) + end*v + up*(4*arch*v*(1-v) + scale*(.099-.051*u))
-                drift(mesh,rng,tuft,size*rand(.215,.35)*load,size*rand(.14,.223)*load,
-                      shade*(.74+.33*t),3)
-    for i in range(4):
+            # Keep the silhouette of the hanging sprays. The atlas already
+            # bakes the hundreds of needles, snow tufts and their self shade.
+            spray(mesh,root,end,size*rand(.34,.46),axis,light,texture,arch if not small and j%3 == 0 else 0.)
+            if not small and j%2 == 0:
+                root2 = .49*root + .51*end + arch*up
+                tip = end + size*(d*rand(-.17,.27)+side*a*rand(-.13,.22)-up*rand(.095,.59 if spruce else .36))
+                spray(mesh,root2,tip,size*rand(.19,.31),up+d*rand(-.94,.67),light*.9,rng.choice((0,2)))
+    for i in range(3):
         target = at(rand(.959,1.057)) + scale*((i-1.5)*rand(.06,.14)*a + up*rand(-.23,.06))
         spray(mesh,at(.72),target,.127*scale,a+up*rand(-1.5,1.5),tint,rng.randrange(3),-.026*scale)
 
@@ -559,7 +559,7 @@ def stand(species=None):
             taper = rand(.66,1.03)
             drop = rand(.16,.43)
             root = rand(.118,.199)
-            n = round(height*11.08)
+            n = round(height*(10.8 if species else 7.2))
             for k in range(n):
                 t = (k+rand(-.33,.33))/n
                 phase += rand(1.87,2.93)
@@ -572,7 +572,7 @@ def stand(species=None):
                 droop = min(droop,start[2]*.43/length)
                 reach = length*(d - droop*up + rand(-.18,.18)*a)
                 bow = rand(-.096,.11)*length
-                radius = min(.65*length,.48*sqrt(length))*rand(.87,1.27)
+                radius = min(.65*length,.48*sqrt(length))*rand(.87,1.27)*(1 if species else 1.14)
                 radius = min(radius, start[2]+min(0.,reach[2])+min(0.,bow)-.012)
                 variation = rng.randrange(4)
                 gain = tint*rand(.85,1.14)*(.79+.31*t)
@@ -581,7 +581,7 @@ def stand(species=None):
                     axis = up*cos(slant)+a*sin(slant)
                     normal = unit(np.cross(d,axis))
                     last = []
-                    for u in (0,.52,1.):
+                    for u in ((0,.52,1.) if species else (0.,1.)):
                         center = start+reach*u+up*(bow*4*u*(1-u))
                         ring = []
                         for sign in (1,-1):
@@ -606,10 +606,13 @@ def stand(species=None):
 
 if __name__ == '__main__':
     texture = atlas()
-    save('fir', tree(False,274), texture)
-    save('spruce', tree(True,619), texture)
+    out.mkdir(exist_ok=True)
+    (out / 'needles.png').write_bytes(png(texture))
+    save('fir', tree(False,274), texture, 'needles.png')
+    save('spruce', tree(True,619), texture, 'needles.png')
     distant = distant_atlas(texture)
     save('treeline', stand(), distant)
     branches = np.array(Image.fromarray(distant).resize((768,768), Image.Resampling.LANCZOS))
+    (out / 'branches.png').write_bytes(png(branches))
     for species in ('fir', 'spruce'):
-        save(species + '_lod', stand(species), branches)
+        save(species + '_lod', stand(species), branches, 'branches.png')

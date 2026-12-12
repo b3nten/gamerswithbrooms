@@ -30,7 +30,7 @@ impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Controls>()
             .add_systems(Startup, setup_guide)
-            .add_systems(Update, (input, frame, guide, rotation_badge).chain());
+            .add_systems(Update, (input, frame, guide, shot_prompts).chain());
     }
 }
 
@@ -245,7 +245,7 @@ fn input(
     };
     let game = &state.game;
     let phase = (state.revision, game.moving, session.shot);
-    let enabled = session.loaded
+    let enabled = session.loaded()
         && session.connected
         && !session.blocked
         && !lost_focus
@@ -536,7 +536,7 @@ enum Guide {
 }
 
 #[derive(Component)]
-pub(super) struct RotationBadge;
+pub(super) struct ShotPrompt;
 
 #[derive(Component)]
 struct PowerText;
@@ -666,7 +666,7 @@ fn guide(
     .with_zoom(controls.zoom);
     let now = time.elapsed_secs_f64();
     let active = session.state.as_ref().filter(|s| {
-        session.loaded && !session.blocked && s.started && s.game.winner.is_none() && s.my_turn()
+        session.loaded() && !session.blocked && s.started && s.game.winner.is_none() && s.my_turn()
     });
     let moving = active.is_some_and(|s| s.game.moving);
     let shot = session.shot && !moving;
@@ -751,10 +751,7 @@ fn guide(
     }
 }
 
-fn rotation_badge(
-    controls: Res<Controls>,
-    mut badges: Query<&mut Visibility, With<RotationBadge>>,
-) {
+fn shot_prompts(controls: Res<Controls>, mut badges: Query<&mut Visibility, With<ShotPrompt>>) {
     for mut badge in &mut badges {
         badge.set_if_neq(if controls.drag.is_some() || controls.zoom.progress > 0. {
             Visibility::Hidden

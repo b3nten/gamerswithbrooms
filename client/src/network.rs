@@ -94,12 +94,18 @@ pub struct Session {
     pub previous: Option<State>,
     pub received: f64,
     pub connected: bool,
-    pub loaded: bool,
+    pub(crate) rink: crate::RinkLoad,
     pub notice: String,
     pub shot: bool,
     pub tool: HouseTool,
     pub clockwise: bool,
     pub blocked: bool,
+}
+
+impl Session {
+    pub fn loaded(&self) -> bool {
+        self.rink == crate::RinkLoad::Ready
+    }
 }
 
 impl Default for Session {
@@ -109,7 +115,7 @@ impl Default for Session {
             previous: None,
             received: 0.,
             connected: false,
-            loaded: false,
+            rink: crate::RinkLoad::Loading(0, 0),
             notice: String::new(),
             shot: false,
             tool: HouseTool::Aim,
@@ -155,6 +161,14 @@ pub fn send(packet: Value) {
             let _ = connection.socket.send_with_str(&packet.to_string());
         }
     });
+}
+
+// Reload with the tab's room credentials intact so the server can
+// restore the player after a failed map request.
+pub fn retry_rink() {
+    if let Some(browser) = window() {
+        let _ = browser.location().reload();
+    }
 }
 
 pub fn leave() {
@@ -251,7 +265,7 @@ pub fn network(
                 if let Some(store) = storage() {
                     let _ = store.set_item("casual", &text);
                 }
-                if session.loaded {
+                if session.loaded() {
                     send(json!({"type":"ready"}));
                 }
             } else if let Some(positions) = packet.get("positions") {

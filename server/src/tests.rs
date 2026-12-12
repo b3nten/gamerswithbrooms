@@ -441,7 +441,9 @@ fn host_map_reaches_both_players_and_defaults_to_lake() {
         panic!()
     };
     assert_eq!(legacy.map, map::Map::Lake);
-    for map in ["mars", "nyc", "desert"] {
+    for map in [
+        "lake", "mars", "nyc", "desert", "kyoto", "alps", "rome", "atlantis", "eclipse",
+    ] {
         settings["map"] = json!(map);
         let mut rooms = HashMap::new();
         let (host, mut received) = mpsc::channel(4);

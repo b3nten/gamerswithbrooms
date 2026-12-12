@@ -23,6 +23,12 @@ def blur(field, radius):
 
 def export(name, *channels):
     pixels = np.stack(channels, axis=-1)
+    if name == 'glaze':
+        # Reuse a shorter tile for the fine polish. Average the 2x2 slopes,
+        # preserving their RMS strength, before encoding them at 1024 square.
+        pixels = pixels.reshape(size // 2, 2, size // 2, 2, 3).mean((1, 3))
+        pixels[..., :2] = 0.5 + (pixels[..., :2] - 0.5) * 1.22
+        pixels[..., 2] = 0.39 + (pixels[..., 2] - 0.39) * 1.23
     directory = Path(__file__).parent if name == 'powder' else root
     Image.fromarray(np.clip(pixels * 255 + 0.5, 0, 255).astype('uint8')).save(directory / (name + '.png'), optimize=True)
 

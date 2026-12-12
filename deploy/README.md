@@ -17,6 +17,9 @@ this host. Keep it private and never put it in CI.
 
 The Mac fetches main once, builds a clean archive with a separate target/hosting
 cache and sends compressed WASM, assets and matching Cargo sources over SSH.
+The build also keeps gzip copies of the JavaScript and 3D models alongside
+the originals. This uses about 39 MiB per release and lets the server skip
+compressing those files each time a player joins.
 The droplet needs no GitHub credentials. The release script locks deployments,
 tests and builds the server with one job, switches the current symlink, restarts
 systemd and compares the served index with the release. On startup failure it

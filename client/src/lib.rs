@@ -12,8 +12,23 @@ mod network;
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod preview;
+mod stone_detail;
 mod ui;
 pub use network::*;
+
+impl map::Map {
+    pub const VENUES: [(Self, &'static str); 9] = [
+        (Self::Lake, "Lake"),
+        (Self::Mars, "Mars"),
+        (Self::Nyc, "NYC"),
+        (Self::Desert, "Desert"),
+        (Self::Kyoto, "Kyoto"),
+        (Self::Alps, "Alps"),
+        (Self::Rome, "Rome"),
+        (Self::Atlantis, "Atlantis"),
+        (Self::Eclipse, "Eclipse"),
+    ];
+}
 
 #[derive(Resource)]
 pub struct Frame(pub [f32; FRAME_SIZE]);
@@ -21,7 +36,37 @@ pub struct Frame(pub [f32; FRAME_SIZE]);
 #[derive(Resource)]
 struct Models {
     handles: Vec<UntypedHandle>,
-    loaded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RinkLoad {
+    Loading(usize, usize),
+    Failed,
+    Ready,
+}
+
+impl Models {
+    // Count top-level assets once their entire dependency trees are ready.
+    // A failed embedded texture must surface just like a failed model.
+    fn progress(&self, assets: &AssetServer) -> RinkLoad {
+        let mut completed = 0;
+        for handle in &self.handles {
+            let Some((asset, deps, recursive)) = assets.get_load_states(handle.id()) else {
+                continue;
+            };
+            if asset.is_failed() || deps.is_failed() || recursive.is_failed() {
+                return RinkLoad::Failed;
+            }
+            if asset.is_loaded() && deps.is_loaded() && recursive.is_loaded() {
+                completed += 1;
+            }
+        }
+        if completed == self.handles.len() {
+            RinkLoad::Ready
+        } else {
+            RinkLoad::Loading(completed, self.handles.len())
+        }
+    }
 }
 
 #[derive(Component)]
@@ -76,12 +121,15 @@ pub fn run() {
             (
                 setup.run_if(not(resource_exists::<Models>)),
                 finish_equipment,
+                stone_detail::register.run_if(resource_exists::<stone_detail::DistantRock>),
                 broom_shadow,
             ),
         )
         .add_systems(
             PostUpdate,
-            draw.run_if(resource_exists::<Models>)
+            (draw, stone_detail::update)
+                .chain()
+                .run_if(resource_exists::<Models>)
                 .before(TransformSystems::Propagate),
         )
         .run();
@@ -94,22 +142,25 @@ fn setup(
     lake: lake::LakeAssets,
 ) {
     let Some(state) = &session.state else { return };
-    let mut handles = lake.spawn(&mut commands, &assets, state.map);
+    let (mut handles, shadows) = lake.spawn(&mut commands, &assets, state.map);
     let [rock, broom] = ["rock.glb", "broom.glb"]
         .map(|name| assets.load(GltfAssetLabel::Scene(0).from_asset(name)));
     for index in 0..=BROOM {
         let handle = if index == BROOM { &broom } else { &rock };
-        commands.spawn((
-            WorldAssetRoot(handle.clone()),
-            Piece(index),
-            Visibility::Hidden,
-        ));
+        let piece = commands
+            .spawn((
+                WorldAssetRoot(handle.clone()),
+                Piece(index),
+                Visibility::Hidden,
+            ))
+            .id();
+        if index != BROOM {
+            shadows.attach(&mut commands, piece);
+        }
     }
     handles.extend([rock.untyped(), broom.untyped()]);
-    commands.insert_resource(Models {
-        handles,
-        loaded: false,
-    });
+    commands.insert_resource(stone_detail::load(&assets, &mut handles));
+    commands.insert_resource(Models { handles });
 }
 
 const BASE_FOV: f32 = 1.2;
@@ -155,17 +206,34 @@ fn filter_textures(
 ) {
     for event in events.read() {
         if let AssetEvent::Added { id } = event
-            && server
-                .get_path(*id)
-                .is_some_and(|path| matches!(path.get_extension(), Some("glb" | "png")))
+            && let Some(path) = server.get_path(*id)
+            && matches!(path.get_extension(), Some("glb" | "png"))
             && let Some(image) = images.get_mut_untracked(*id)
         {
-            mipmaps(image, compact_rendering());
+            // Distant shore props are much smaller on screen than the
+            // trees, playing equipment, ice or full-screen sky.
+            let prop = path.path().starts_with("lake")
+                && matches!(
+                    path.path().file_stem().and_then(|s| s.to_str()),
+                    Some(
+                        "cabin"
+                            | "bench"
+                            | "flask"
+                            | "skis"
+                            | "logs"
+                            | "sled"
+                            | "treeline"
+                            | "firepit"
+                            | "spotlight"
+                    )
+                );
+            let reduce = compact_rendering() && (prop || image.width().max(image.height()) > 1024);
+            mipmaps(image, reduce);
         }
     }
 }
 
-fn mipmaps(image: &mut Image, compact: bool) {
+fn mipmaps(image: &mut Image, downsample: bool) {
     let descriptor = &mut image.texture_descriptor;
     if descriptor.mip_level_count != 1
         || descriptor.size.depth_or_array_layers != 1
@@ -182,7 +250,7 @@ fn mipmaps(image: &mut Image, compact: bool) {
     let mut start = 0;
     // Static textures only need their pixels until Bevy uploads them.
     image.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-    let mut reduce = compact && width.max(height) > 1024;
+    let mut reduce = downsample && width.max(height) > 256;
     if !reduce {
         data.reserve_exact(data.len() / 3);
     }
@@ -311,22 +379,21 @@ fn stand_broom(transform: &mut Transform) {
 }
 
 fn draw(
-    mut models: ResMut<Models>,
+    models: Res<Models>,
     mut session: ResMut<Session>,
     frame: Res<Frame>,
     assets: Res<AssetServer>,
     mut camera: Single<&mut Transform, With<MainView>>,
     mut pieces: Query<(&Piece, &mut Transform, &mut Visibility), Without<MainView>>,
 ) {
-    if !models.loaded
-        && models
-            .handles
-            .iter()
-            .all(|handle| assets.is_loaded_with_dependencies(handle.id()))
-    {
-        models.loaded = true;
-        session.loaded = true;
-        send(serde_json::json!({"type":"ready"}));
+    if !session.loaded() {
+        let next = models.progress(&assets);
+        if next != session.rink {
+            session.rink = next;
+            if session.loaded() {
+                send(serde_json::json!({"type":"ready"}));
+            }
+        }
     }
     let frame = frame.0;
     camera.translation = Vec3::from_slice(&frame);
@@ -363,6 +430,24 @@ fn draw(
 mod tests {
     use super::*;
     use bevy::render::render_resource::{Extent3d, TextureDimension};
+
+    #[test]
+    fn picker_names_match_wire_values_and_previews() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/venues");
+        for (index, (map, name)) in map::Map::VENUES.into_iter().enumerate() {
+            let key = name.to_ascii_lowercase();
+            assert_eq!(serde_json::to_value(map).unwrap(), key);
+            assert!(
+                assets.join(format!("{key}.png")).is_file(),
+                "Missing {name} preview"
+            );
+            assert!(
+                !map::Map::VENUES[..index]
+                    .iter()
+                    .any(|(other, _)| *other == map)
+            );
+        }
+    }
 
     #[test]
     fn compact_texture_matches_full_chain_without_largest_level() {

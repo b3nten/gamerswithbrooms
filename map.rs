@@ -8,4 +8,9 @@ pub enum Map {
     Mars,
     Nyc,
     Desert,
+    Kyoto,
+    Alps,
+    Rome,
+    Atlantis,
+    Eclipse,
 }

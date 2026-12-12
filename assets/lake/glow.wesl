@@ -1,4 +1,4 @@
-import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::globals};
+import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::{globals, view}};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> source: vec4<f32>;
 
@@ -16,6 +16,20 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let distance = length(local);
     let color = source.rgb * (0.14 * exp(-3.4 * distance) + 0.51 * exp(-10. * distance));
     if source.w > 2.5 {
+        // Looking down the column, resolve a rising core and dispersing
+        // curls. Fade before reaching the ice so every stone stays visible.
+        if view.clip_from_view[3][3] == 1. {
+            let wind = vec2(0.075,0.028);
+            let flow = local - wind * globals.time + input.world_position.xz*0.19;
+            let swirl = noise(flow*4.6);
+            let cloud = noise(flow*9. + swirl*1.7)*0.74 + noise(flow*22.)*0.26;
+            let q = local - wind*2. + (swirl-0.5)*vec2(0.18,0.34);
+            let density = exp(-dot(q,q)*6.2)*smoothstep(0.09,0.74,cloud);
+            let clearance = smoothstep(2.6,4.3,abs(input.world_position.x));
+            let heat = exp(-dot(local,local)*36.)*(0.7+cloud);
+            let color = source.rgb*(1.5-cloud) + vec3(1.6,0.31,0.04)*heat;
+            return vec4(color,clearance*0.58*density);
+        }
         let h = 1. - input.uv.y;
         let flow = vec2(local.x * 3. - h * 4., h * 9. - globals.time * 0.56 + input.world_position.z * 0.27);
         let curl = noise(flow * 0.8);
@@ -34,6 +48,20 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     if source.w > 1.5 {
         let air = globals.time;
+        // In plan view the hot core sits above the vent. A second,
+        // broader eddy disperses downwind instead of laying the whole
+        // side profile of the steam column across the street.
+        if view.clip_from_view[3][3] == 1. {
+            let wind = vec2(0.27,0.09);
+            let flow = local - wind*air + input.world_position.xz*0.31;
+            let curl = noise(flow*3.7 + noise(flow*7.1));
+            let swirl = local + (curl-0.5)*vec2(0.15,0.32);
+            let tail = swirl - wind*1.23;
+            let core = exp(-dot(swirl,swirl)*12.);
+            let mist = exp(-dot(tail,tail)*3.1);
+            let opacity = (core*0.12 + mist*0.106)*(0.25+curl);
+            return vec4(source.rgb*opacity,opacity*0.58);
+        }
         let rise = (1. - input.uv.y) * 5. - 0.1;
         let current = vec2(local.x * 2.8 - rise * 0.68, rise * 1.24 - air * 0.65);
         let eddy = noise(current + 0.38 * noise(current * 2.1)) - 0.5;

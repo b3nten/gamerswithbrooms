@@ -1,5 +1,5 @@
 use crate::{
-    HouseTool, Session, copy_code, leave,
+    HouseTool, RinkLoad, Session, copy_code, leave,
     map::Map,
     network::State,
     physics::{PracticeEdit, Tuning},
@@ -43,6 +43,7 @@ enum Dialog {
     Physics,
     Confirm,
     Guide(bool),
+    Venues,
     Keys,
 }
 
@@ -67,6 +68,7 @@ enum Action {
     Tick,
     Submit,
     Copy,
+    RetryRink,
     Leave,
     Scores,
     View(bool),
@@ -209,7 +211,10 @@ impl Menu {
                     self.rules[2] = (3 * self.rules[0]).div_ceil(2).saturating_sub(7);
                 }
             }
-            SetMap(map) => self.map = map,
+            SetMap(map) => {
+                self.map = map;
+                self.dialog = Dialog::None;
+            }
             Tick => self.tick = !self.tick,
             Submit => {
                 let name = if self.name.trim().is_empty() {
@@ -246,6 +251,7 @@ impl Menu {
                     self.notify("Room code copied", now);
                 }
             }
+            RetryRink => crate::network::retry_rink(),
             Leave => leave(),
             Scores => self.expanded = !self.expanded,
             View(shot) => {
@@ -547,6 +553,14 @@ fn at([x, y, w, h]: Area) -> Node {
     }
 }
 
+const PRACTICE_WIDTH: f32 = 344.;
+
+// The perspective camera scales landmarks with viewport height. Leave a
+// clear strip around the vanishing point even on tall tablets.
+fn compact_delivery(width: f32, height: f32, edge: f32) -> bool {
+    width * 0.5 - height * 0.14 < edge + PRACTICE_WIDTH
+}
+
 struct Ui<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     parent: Entity,
@@ -589,6 +603,25 @@ impl Ui<'_, '_, '_> {
                 ChildOf(self.parent),
             ))
             .id()
+    }
+
+    fn thumbnail(&mut self, area: Area, image: &Handle<Image>, radius: f32) {
+        // Fill the card without stretching the 400 × 256 artwork. Crop
+        // wide headers mostly from the sky to keep the fade under the title.
+        let half = (128. * area[2] / area[3]).min(200.);
+        let crop = (256. - 400. * area[3] / area[2]).max(0.);
+        let top = crop * 0.68;
+        self.commands.spawn((
+            Node {
+                border_radius: BorderRadius::all(px(radius)),
+                ..at(area)
+            },
+            ImageNode::new(image.clone())
+                .with_rect(Rect::new(200. - half, top, 200. + half, 256. - crop + top))
+                .with_mode(NodeImageMode::Stretch),
+            Pickable::IGNORE,
+            ChildOf(self.parent),
+        ));
     }
 
     fn label(
@@ -919,38 +952,18 @@ impl Ui<'_, '_, '_> {
                 y + 144.
             };
             self.left([x, top, 54., 40.], "Map", 14., INK);
-            let tile = (width - 72.) / 4.;
-            for (i, (map, name)) in [
-                (Map::Lake, "Lake"),
-                (Map::Mars, "Mars"),
-                (Map::Nyc, "NYC"),
-                (Map::Desert, "Desert"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let active = menu.map == map;
-                self.button(
-                    [x + 54. + i as f32 * (tile + 6.), top, tile, 40.],
-                    Action::SetMap(map),
-                    name,
-                    if active {
-                        if map == Map::Desert {
-                            rgb(0x99511e)
-                        } else if map == Map::Nyc {
-                            rgb(0x912375)
-                        } else if map == Map::Mars {
-                            rgb(0xb54224)
-                        } else {
-                            BLUE
-                        }
-                    } else {
-                        ICE
-                    },
-                    if active { WHITE } else { INK },
-                    (tile / 3.8).min(15.),
-                );
-            }
+            let (_, name, photo) = self.art.venues.iter().find(|v| v.0 == menu.map).unwrap();
+            self.button(
+                [x + 54., top, width - 54., 40.],
+                Action::Show(Dialog::Venues),
+                "",
+                ICE,
+                INK,
+                15.,
+            );
+            self.thumbnail([x + 60., top + 4., 50., 32.], photo, 6.);
+            self.left([x + 120., top, width - 195., 40.], *name, 15., INK);
+            self.text([x + width - 77., top, 73., 40.], "Change", 14., BLUE);
         }
         self.primary(
             [x, go, span, 50.],
@@ -961,6 +974,57 @@ impl Ui<'_, '_, '_> {
                 Mode::Practice => "Start practice",
             },
         );
+    }
+
+    fn venues(&mut self, selected: Map) {
+        // Keep the same map positions in both orientations. On short screens
+        // constrain the panel width as well so the previews keep their aspect.
+        let columns = 3;
+        let rows = self.art.venues.len().div_ceil(columns);
+        let gap = 10.;
+        let pad_x = 36. + gap * (columns - 1) as f32;
+        let pad_y = 58. + 18. + gap * (rows - 1) as f32;
+        let max_h = (self.h - 20. - pad_y) / rows as f32;
+        let tile =
+            (((self.w - 20.).min(886.) - pad_x) / columns as f32).min(6. + (max_h - 6.) / 0.64);
+        let tile_h = (6. + (tile - 6.) * 0.64).max(104.).min(max_h);
+        let width = pad_x + tile * columns as f32;
+        let height = pad_y + tile_h * rows as f32;
+        let [x, y, w, _] = self.shade(height, width);
+        self.left([x, y + 8., w - 80., 44.], "Choose a map", 22., NAVY);
+        self.button(
+            [x + w - 70., y + 8., 70., 44.],
+            Action::Close,
+            "Cancel",
+            NONE,
+            BLUE,
+            14.,
+        );
+        for (i, (map, name, photo)) in self.art.venues.iter().enumerate() {
+            let active = *map == selected;
+            let left = x + (i % columns) as f32 * (tile + gap);
+            let top = y + 58. + (i / columns) as f32 * (tile_h + gap);
+            self.button(
+                [left, top, tile, tile_h],
+                Action::SetMap(*map),
+                "",
+                if active { BLUE } else { ICE },
+                WHITE,
+                15.,
+            );
+            self.thumbnail([left + 3., top + 3., tile - 6., tile_h - 6.], photo, 8.);
+            let inset = if tile < 130. { 9. } else { 13. };
+            self.left(
+                [left + inset, top + tile_h - 35., tile - 2. * inset, 28.],
+                *name,
+                if tile < 180. { 15. } else { 18. },
+                WHITE,
+            );
+            if active {
+                self.rect([left + tile - 34., top + 10., 24., 24.], 12., WHITE);
+                self.house(left + tile - 22., top + 22., 20.);
+            }
+        }
     }
 
     fn shade(&mut self, height: f32, width: f32) -> Area {
@@ -1324,31 +1388,14 @@ impl Ui<'_, '_, '_> {
         );
     }
 
-    fn overlay(&mut self, state: &State, loaded: bool, alert: Option<String>) {
-        let end = finished(state);
-        let invite = !end && !state.game.practice && state.names[1].is_none();
+    fn results(&mut self, state: &State) {
         let [x, y, w, _] = self.shade(332., 414.);
-        let phase = if end {
-            "FINAL SCORE"
-        } else if invite {
-            "ROOM CREATED"
-        } else {
-            "GETTING READY"
-        };
         self.house(x + w * 0.5, y + 37., 38.);
-        self.text([x, y + 65., w, 21.], phase, 14., BLUE);
-        let title = if end {
-            match state.game.winner {
-                Some(i) if i == state.seat => "You win!".to_string(),
-                Some(i) => format!("{} wins!", player(state, i, 13)),
-                None => "Game over".to_string(),
-            }
-        } else if invite {
-            "Invite a player".into()
-        } else if loaded && !state.game.practice {
-            "Waiting for opponent".into()
-        } else {
-            "Loading rink...".into()
+        self.text([x, y + 65., w, 21.], "FINAL SCORE", 14., BLUE);
+        let title = match state.game.winner {
+            Some(i) if i == state.seat => "You win!".to_string(),
+            Some(i) => format!("{} wins!", player(state, i, 13)),
+            None => "Game over".to_string(),
         };
         self.text(
             [x, y + 92., w, 38.],
@@ -1356,67 +1403,74 @@ impl Ui<'_, '_, '_> {
             if w < 335. { 22. } else { 26. },
             INK,
         );
-        if end {
-            self.teams(state, x, y + 133., w);
-            if let Some(reason) = &state.reason {
-                self.text([x, y + 217., w, 25.], reason, 14., MUTED);
-            }
-        } else if let Some(message) = alert {
-            self.text([x, y + 139., w, 34.], message, 12., rgb(0xb72e3e));
-        } else if invite {
+        self.teams(state, x, y + 133., w);
+        if let Some(reason) = &state.reason {
+            self.text([x, y + 217., w, 25.], reason, 14., MUTED);
+        }
+        self.primary([x, y + 259., w, 49.], Action::Leave, "Back to lobby");
+    }
+
+    fn preparing(&mut self, state: &State, load: RinkLoad, alert: Option<String>) {
+        let invite = !state.game.practice && state.names[1].is_none();
+        let [x, y, w, _] = self.shade(366., 414.);
+        let (_, name, image) = self.art.venues.iter().find(|v| v.0 == state.map).unwrap();
+        self.thumbnail([x, y + 16., w, 151.], image, 12.);
+        self.left([x + 15., y + 118., w - 30., 40.], *name, 25., WHITE);
+        let (status, fraction) = match load {
+            RinkLoad::Failed => ("Could not load rink", 0.),
+            RinkLoad::Loading(done, total) => ("Loading rink", done as f32 / total.max(1) as f32),
+            RinkLoad::Ready if invite => ("Invite a player", 1.),
+            RinkLoad::Ready if state.game.practice => ("Starting practice", 1.),
+            RinkLoad::Ready => ("Waiting for opponent", 1.),
+        };
+        let label = if load == RinkLoad::Failed { RED } else { NAVY };
+        self.left([x, y + 176., w, 34.], status, 18., label);
+        if let RinkLoad::Loading(done, total) = load
+            && total > 0
+        {
             self.text(
-                [x, y + 139., w, 34.],
-                "Share this code with your opponent.",
-                13.,
-                MUTED,
-            );
-        } else if state.game.practice {
-            self.text(
-                [x, y + 152., w, 26.],
-                "Preparing your practice ice.",
+                [x + w - 79., y + 176., 79., 34.],
+                format!("{done} / {total}"),
                 14.,
-                MUTED,
-            );
-        } else {
-            self.text(
-                [x, y + 152., w, 26.],
-                if loaded {
-                    "Your rink is ready."
-                } else {
-                    "Preparing the ice for both teams."
-                },
-                14.,
-                MUTED,
-            );
-            self.text(
-                [x, y + 185., w, 26.],
-                "Play starts when both players load.",
-                13.,
                 MUTED,
             );
         }
-        if invite {
-            self.button([x, y + 185., w, 60.], Action::Copy, "", ICE, BLUE, 16.);
-            self.text([x, y + 185., w * 0.56, 60.], &state.code, 29., NAVY);
+        self.rect([x, y + 214., w, 5.], 2.5, ICE);
+        if fraction > 0. {
+            self.rect([x, y + 214., w * fraction, 5.], 2.5, BLUE);
+        }
+        let area = [x, y + 235., w, 52.];
+        if load == RinkLoad::Failed {
+            self.primary(area, Action::RetryRink, "Retry loading");
+        } else if invite {
+            self.button(area, Action::Copy, "", ICE, BLUE, 16.);
+            self.text([x, area[1], w * 0.56, area[3]], &state.code, 28., NAVY);
             self.text(
-                [x + w * 0.56, y + 185., w * 0.44, 60.],
+                [x + w * 0.56, area[1], w * 0.44, area[3]],
                 "Copy code",
                 15.,
                 BLUE,
             );
-        }
-        if end {
-            self.primary([x, y + 259., w, 49.], Action::Leave, "Back to lobby");
+        } else if let Some(message) = alert {
+            self.text(area, message, 12., rgb(0xb72e3e));
         } else {
-            self.button(
-                [x, y + 259., w, 49.],
-                Action::Leave,
-                "Leave room",
-                SNOW,
-                MUTED,
-                15.,
-            );
+            let hint = if state.game.practice {
+                "Practice starts when the ice is ready."
+            } else if state.started {
+                "Rejoining the match."
+            } else {
+                "Play starts when both teams are ready."
+            };
+            self.text(area, hint, 13., MUTED);
         }
+        self.button(
+            [x, y + 301., w, 48.],
+            Action::Leave,
+            "Leave room",
+            SNOW,
+            MUTED,
+            15.,
+        );
     }
 
     fn teams(&mut self, state: &State, x: f32, y: f32, width: f32) {
@@ -1467,6 +1521,84 @@ impl Ui<'_, '_, '_> {
         }
     }
 
+    fn shot_clock(&mut self, state: &State, area: Area) {
+        if state.game.moving {
+            self.text(area, "LIVE", 17., MINT);
+        } else {
+            let seconds = state.clock;
+            let id = self.text(
+                area,
+                format!("{}:{:02}", seconds / 60, seconds % 60),
+                19.,
+                if seconds <= 10 { rgb(0xff7681) } else { MINT },
+            );
+            self.commands.entity(id).insert(Clock);
+        }
+    }
+
+    // During delivery the sky and far house share the central sightline.
+    // Keep every score and remaining stone in a narrow, expandable board.
+    fn delivery_board(&mut self, state: &State, edge: f32) {
+        let w = (self.w * 0.36).clamp(122., 178.);
+        let g = &state.game;
+        let board = self.panel([edge, edge, w, 106.], 12., WHITE);
+        self.commands.entity(board).insert(Action::Scores);
+        for (team, color) in [RED, BLUE].into_iter().enumerate() {
+            let top = edge + 3. + team as f32 * 35.;
+            if team == g.turn {
+                self.rect([edge + 3., top, w - 6., 35.], 8., color.with_alpha(0.09));
+            }
+            self.rect([edge + 6., top + 4., 4., 27.], 2., color);
+            let name = if team == state.seat {
+                "You".to_owned()
+            } else {
+                player(state, team, ((w - 64.) / 7.3) as usize)
+            };
+            self.left([edge + 14., top + 1., w - 61., 19.], name, 12., NAVY);
+            if team == g.hammer {
+                self.image([edge + w - 48., top + 4., 14., 14.], &self.art.hammer);
+            }
+            let left = remaining(state.rocks, g.shot, g.moving, team == g.hammer);
+            for slot in 0..state.rocks {
+                let fill = if slot < left { color } else { rgb(0xd4dce7) };
+                self.rect(
+                    [edge + 14. + 10. * f32::from(slot), top + 22., 7., 7.],
+                    3.5,
+                    fill,
+                );
+            }
+            let score: u32 = g.scores.iter().map(|points| u32::from(points[team])).sum();
+            self.text(
+                [edge + w - 34., top, 32., 35.],
+                score.to_string(),
+                18.,
+                NAVY,
+            );
+        }
+        self.rect([edge, edge + 74., w, 32.], 10., NAVY);
+        self.rect([edge, edge + 74., w, 10.], 0., NAVY);
+        self.text(
+            [edge, edge + 74., w - 56., 32.],
+            format!("END {}/{}", g.end, state.ends),
+            11.,
+            WHITE,
+        );
+        self.shot_clock(state, [edge + w - 58., edge + 74., 56., 32.]);
+        let mine = state.my_turn();
+        let badge = [edge, edge + 111., w, 28.];
+        self.rect(badge, 9., if mine { MINT } else { NAVY });
+        self.text(
+            badge,
+            match (mine, g.moving) {
+                (false, _) => "SPECTATING",
+                (true, true) => "YOUR STONE",
+                (true, false) => "YOUR THROW",
+            },
+            13.,
+            if mine { NAVY } else { WHITE },
+        );
+    }
+
     fn board(&mut self, state: &State, edge: f32, expanded: bool) {
         let g = &state.game;
         let w = (self.w - edge * 2. - 54.).min(314.);
@@ -1483,18 +1615,7 @@ impl Ui<'_, '_, '_> {
             12.,
             WHITE,
         );
-        if g.moving {
-            self.text([side, edge + 30., 72., 26.], "LIVE", 17., MINT);
-        } else {
-            let seconds = state.clock;
-            let id = self.text(
-                [side, edge + 30., 72., 26.],
-                format!("{}:{:02}", seconds / 60, seconds % 60),
-                19.,
-                if seconds <= 10 { rgb(0xff7681) } else { MINT },
-            );
-            self.commands.entity(id).insert(Clock);
-        }
+        self.shot_clock(state, [side, edge + 30., 72., 26.]);
         self.text(
             [side, edge + 59., 72., 19.],
             if expanded { "Hide -" } else { "Ends +" },
@@ -1528,9 +1649,25 @@ impl Ui<'_, '_, '_> {
         }
     }
 
+    fn practice_colors(&mut self, state: &State, [x, y, width, height]: Area) {
+        let button = width * 0.5;
+        for (team, title) in ["Red", "Blue"].into_iter().enumerate() {
+            let selected = state.game.turn == team;
+            let color = [RED, BLUE][team];
+            self.button(
+                [x + button * team as f32, y, button - 2., height],
+                Action::Color(team as u8),
+                title,
+                if selected { color } else { ICE },
+                if selected { WHITE } else { color },
+                if button < 60. { 13. } else { 15. },
+            );
+        }
+    }
+
     fn practice(&mut self, state: &State, session: &Session, edge: f32) {
         let game = &state.game;
-        let width = (self.w - 2. * edge - 54.).min(344.);
+        let width = (self.w - 2. * edge - 54.).min(PRACTICE_WIDTH);
         let show_hint = self.h >= 560. && !game.moving;
         let height = if show_hint { 78. } else { 50. };
         self.panel([edge, edge, width, height], 12., WHITE);
@@ -1550,19 +1687,7 @@ impl Ui<'_, '_, '_> {
         }
         let hint = if session.shot {
             self.text([edge, row, 78., 42.], "Throw", 15., INK);
-            let button = (width - 86.) / 2.;
-            for (team, title) in ["Red", "Blue"].into_iter().enumerate() {
-                let selected = game.turn == team;
-                let color = [RED, BLUE][team];
-                self.button(
-                    [edge + 78. + button * team as f32, row, button - 2., 42.],
-                    Action::Color(team as u8),
-                    title,
-                    if selected { color } else { ICE },
-                    if selected { WHITE } else { color },
-                    15.,
-                );
-            }
+            self.practice_colors(state, [edge + 78., row, width - 86., 42.]);
             if state.available(game.turn) {
                 "Choose a color, then pull back and release."
             } else {
@@ -1631,8 +1756,36 @@ impl Ui<'_, '_, '_> {
         let small = self.w < 740.;
         let edge = if small || self.h < 500. { 8. } else { 16. };
         self.menu_button(edge);
+        let docked = g.practice && compact_delivery(self.w, self.h, edge);
+        let dock_colors = docked && session.shot && !g.moving;
         if g.practice {
-            self.practice(state, session, edge);
+            if docked && g.moving {
+                // A non-interactive label leaves the whole rink available for sweeping.
+                if !menu.debug {
+                    let left = (self.w - 180.) * 0.5;
+                    let top = self.h - edge - 32.;
+                    let area = [left, top, 180., 32.];
+                    self.rect(area, 12., NAVY.with_alpha(0.88));
+                    self.rect([left + 11., top + 11., 10., 10.], 5., [RED, BLUE][g.turn]);
+                    self.text(
+                        [left + 20., top, 160., 32.],
+                        if g.turn == 0 {
+                            "Practice / Red"
+                        } else {
+                            "Practice / Blue"
+                        },
+                        14.,
+                        WHITE,
+                    );
+                }
+            } else if !dock_colors {
+                self.practice(state, session, edge);
+            }
+        } else if !menu.expanded
+            && (session.shot || g.moving)
+            && compact_delivery(self.w, self.h, edge)
+        {
+            self.delivery_board(state, edge);
         } else {
             self.board(state, edge, menu.expanded);
             let y = edge + if menu.expanded { 176. } else { 94. };
@@ -1683,19 +1836,43 @@ impl Ui<'_, '_, '_> {
         };
         let top = self.h - edge - 52.;
         self.panel([left, top, width, 52.], 14., WHITE);
-        self.rect([left + 12., top + 21., 10., 10.], 5., [RED, BLUE][g.turn]);
-        self.left(
-            [left + 29., top, 90., 52.],
-            if g.practice {
-                "Practice"
-            } else if mine {
-                "Your turn"
-            } else {
-                "Watching"
-            },
-            14.,
-            NAVY,
-        );
+        if dock_colors {
+            // Keep the skyline clear and leave the view buttons in the same
+            // place when switching between the overhead and delivery cameras.
+            self.practice_colors(state, [left + 4., top + 4., 108., 44.]);
+            self.rect([left + 113., top + 12., 1., 28.], 0., ICE);
+            let available = state.available(g.turn);
+            if self.h >= 560. || !available {
+                let prompt = self.rect([left, top - 34., width, 28.], 10., NAVY.with_alpha(0.86));
+                self.label(
+                    prompt,
+                    if available {
+                        "Practice  /  Pull back to throw"
+                    } else {
+                        "Color full. Switch or remove a rock."
+                    },
+                    12.,
+                    WHITE,
+                );
+                self.commands
+                    .entity(prompt)
+                    .insert(crate::input::ShotPrompt);
+            }
+        } else {
+            self.rect([left + 12., top + 21., 10., 10.], 5., [RED, BLUE][g.turn]);
+            self.left(
+                [left + 29., top, 90., 52.],
+                if g.practice {
+                    "Practice"
+                } else if mine {
+                    "Your turn"
+                } else {
+                    "Watching"
+                },
+                14.,
+                NAVY,
+            );
+        }
         for (index, label) in ["House", "Shot"].into_iter().enumerate() {
             let selected = session.shot == (index == 1);
             self.button(
@@ -1726,7 +1903,7 @@ impl Ui<'_, '_, '_> {
             for entity in [button, pill, symbol, text] {
                 self.commands
                     .entity(entity)
-                    .insert(crate::input::RotationBadge);
+                    .insert(crate::input::ShotPrompt);
             }
         }
     }
@@ -1788,7 +1965,7 @@ fn connection(s: &State, connected: bool) -> Option<String> {
 struct ViewKey {
     size: Vec2,
     connected: bool,
-    loaded: bool,
+    rink: RinkLoad,
     shot: bool,
     clockwise: bool,
     tool: HouseTool,
@@ -1827,7 +2004,7 @@ fn render(
     let key = ViewKey {
         size,
         connected: session.connected,
-        loaded: session.loaded,
+        rink: session.rink,
         shot: session.shot,
         clockwise: session.clockwise,
         tool: session.tool,
@@ -1886,8 +2063,10 @@ fn render(
     let mut playing = false;
     let mut alert = None;
     if let Some(s) = state {
-        if !s.started || finished(s) {
-            ui.overlay(s, session.loaded, connection(s, session.connected));
+        if finished(s) {
+            ui.results(s);
+        } else if !s.started || !session.loaded() {
+            ui.preparing(s, session.rink, connection(s, session.connected));
         } else {
             playing = true;
             ui.hud(s, &session, &menu);
@@ -1914,6 +2093,7 @@ fn render(
         }
         Dialog::Confirm => ui.confirm(),
         Dialog::Keys => ui.keyboard(&menu),
+        Dialog::Venues => ui.venues(menu.map),
         Dialog::None => (),
     }
     if let Some(message) = alert {
@@ -1927,12 +2107,13 @@ fn render(
 
 #[derive(Resource)]
 struct Art {
+    venues: [(Map, &'static str, Handle<Image>); Map::VENUES.len()],
     sky: Handle<Image>,
     spin: Handle<Image>,
     hammer: Handle<Image>,
 }
 
-fn artwork(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn artwork(mut commands: Commands, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>) {
     let mut paint = |w: u32, h: u32, draw: fn(f32, f32) -> u32| {
         let mut data = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
@@ -1959,6 +2140,13 @@ fn artwork(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         ))
     };
     commands.insert_resource(Art {
+        venues: Map::VENUES.map(|(map, name)| {
+            (
+                map,
+                name,
+                assets.load(format!("venues/{}.png", name.to_lowercase())),
+            )
+        }),
         sky: paint(1200, 820, sky),
         spin: paint(96, 96, spin),
         hammer: paint(60, 60, hammer),
@@ -2065,6 +2253,21 @@ fn spin(x: f32, y: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_panels_leave_room_for_the_skyline() {
+        for (w, h) in [
+            (336., 568.),
+            (390., 780.),
+            (739., 620.),
+            (740., 620.),
+            (900., 1280.),
+        ] {
+            assert!(compact_delivery(w, h, 16.));
+        }
+        assert!(!compact_delivery(1100., 780., 16.));
+        assert!(!compact_delivery(1920., 600., 16.));
+    }
 
     #[test]
     fn remaining_counts_deliveries_not_stones_on_ice() {

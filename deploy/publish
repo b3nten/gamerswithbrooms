@@ -12,6 +12,8 @@ sources=(Cargo.toml Cargo.lock map.rs physics.rs client server)
 git archive "$commit" "${sources[@]}" Trunk.toml index.html assets | tar -xf - -C "$stage"
 cd "$stage"
 trunk build --release --locked
+# ServeDir selects gzip copies when supported. Keep the originals for other clients.
+gzip -nkf dist/*.js dist/assets/*.glb dist/assets/*/*.glb
 gzip -f dist/*.wasm
 if [[ ${1:-} == --build-only ]]; then
     echo "Verified client build for $commit"

@@ -1,4 +1,6 @@
 import sys
+
+from check_venues import check_rings
 from playwright.sync_api import sync_playwright
 
 instrument = '''
@@ -67,6 +69,12 @@ with sync_playwright() as playwright:
         check(page,'window.channel?.readyState === 1')
     host.wait_for_timeout(800)
     host.screenshot(path='/tmp/gamerswithbrooms-lobby.png')
+    # Exercise the bottom row so we cannot pass on the default map.
+    venue = 'atlantis' if '--atlantis' in sys.argv[2:] else 'eclipse'
+    host.mouse.click(680,366,delay=200)
+    host.wait_for_timeout(350)
+    host.mouse.click(550 if venue == 'atlantis' else 837,599,delay=200)
+    host.wait_for_timeout(350)
     host.mouse.click(550,560,delay=200)
     check(host,'window.snapshot?.code')
     touch(guest,305,228)
@@ -77,7 +85,16 @@ with sync_playwright() as playwright:
     touch(guest,307,534)
     for page in pages:
         check(page,'window.snapshot?.started',60000)
+        assert page.evaluate('snapshot.map') == venue
     check(guest, 'rink.width === rink.clientWidth * devicePixelRatio')
+    if venue == 'atlantis':
+        for role, page in zip(('host', 'guest'), pages):
+            check_rings(page, f'/tmp/atlantis-{role}-ring.png')
+        # Ultrawide restores the full mesh, including the gallery roof.
+        host.set_viewport_size({'width':1920, 'height':600})
+        check_rings(host, '/tmp/atlantis-wide-ring.png')
+        host.set_viewport_size({'width':1100, 'height':780})
+        host.wait_for_timeout(600)
     shooter = pages[host.evaluate('snapshot.game.turn')]
     spectator = guest if shooter == host else host
     shooter.keyboard.press('d')
@@ -131,6 +148,7 @@ with sync_playwright() as playwright:
     guest.reload()
     check(guest,'window.snapshot?.started')
     check(guest,'snapshot.game.shot === 1')
+    assert guest.evaluate('snapshot.map') == venue
     guest.wait_for_timeout(1300)
     guest.screenshot(path='/tmp/gamerswithbrooms-next.png')
     host.mouse.click(1060,39,delay=200)
@@ -159,7 +177,8 @@ with sync_playwright() as playwright:
     check(solo,'window.channel?.readyState === 1')
     solo.wait_for_timeout(800)
     touch(solo,195,228)
-    touch(solo,220,505)  # Mars
+    touch(solo,220,505)  # Open map gallery
+    touch(solo,195,296)  # Mars, top center
     touch(solo,195,560)
     check(solo,'window.snapshot?.started && snapshot.game.practice && snapshot.map === "mars"',60000)
     solo.wait_for_timeout(600)
@@ -180,7 +199,7 @@ with sync_playwright() as playwright:
     check(solo,'snapshot.game.stones.length === 1 && snapshot.game.stones[0].team === 0')
     for revision, team in enumerate([1,0]):
         touch(solo,291,742)
-        touch(solo,260 if team else 145,32)
+        touch(solo,140 if team else 85,738)  # Color controls beside House and Shot
         check(solo,f'snapshot.game.turn === {team}')
         solo.screenshot(path=f'/tmp/practice-shot-{team}.png')
         solo.mouse.move(195,456)

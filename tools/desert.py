@@ -6,6 +6,7 @@ from math import cos, dist, pi, sin, tau
 from pathlib import Path
 
 import numpy as np
+from desert_light import bake
 from mesh_export import export
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -38,17 +39,105 @@ for u, v in rng.integers(0, 1024, size=(160, 2)):
     )
 cavities = np.asarray(pits.filter(ImageFilter.GaussianBlur(0.62)), dtype="f")
 albedo = np.clip(226 + field * 11 - 36 * (field < -4.2) - cavities * 0.83, 18, 255)
-warm = np.clip(1.3 - field, 0, 5)
-rgb = np.stack([albedo, albedo - warm * 1.3, albedo - warm * 2.8], axis=2)
-Image.fromarray(rgb.astype("uint8")).save(root / "grit.png")
-height = field * 0.049 - cavities * 0.009 - 0.17 * (field < -4.2)
-dx = np.roll(height, 1, axis=1) - np.roll(height, -1, axis=1)
-dy = np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)
-normal = np.stack([dx, dy, np.ones_like(dx)], axis=2)
-normal /= np.linalg.norm(normal, axis=2, keepdims=True)
-Image.fromarray(np.rint(127.5 + normal * 127.5).astype("uint8")).save(
-    root / "relief.png"
-)
+
+
+# Pack roughness variation and albedo alongside tangent XY. Z is
+# reconstructed in the shader. Sand uses a separate wind-ripple bake.
+def surface(path, height, colour, wear):
+    dx = np.roll(height, 1, axis=1) - np.roll(height, -1, axis=1)
+    dy = np.roll(height, 1, axis=0) - np.roll(height, -1, axis=0)
+    scale = 127.5 / np.sqrt(dx * dx + dy * dy + 1)
+    baked = np.stack([127.5 + dx * scale, 127.5 + dy * scale, colour, wear], axis=2)
+    # Quantize the noisier channels slightly for PNG compression.
+    Image.fromarray(np.clip(np.rint(baked / 6) * 6, 0, 255).astype("uint8")).save(
+        root / path
+    )
+
+
+height = field * 0.037 - cavities * 0.007 - 0.17 * (field < -4.2)
+surface("grit.png", height, albedo, 128 + field * 19 - cavities)
+
+
+def windblown_sand():
+    # In a 3.77 m tile each texel spans 3.7 mm. Warp the ridgelines in
+    # whole periods so the windward slopes meet at the wrap boundary.
+    v, u = np.indices(field.shape) * (tau / 1024)
+    drift = 2.8 * np.sin(u + 2 * v) + 1.1 * np.sin(3 * u - 4 * v)
+    phase = 9 * u - 16 * v + drift + 0.51 * np.sin(6 * u + 5 * v) + 0.051 * field
+    ripple = (np.sin(phase) + 0.32 * np.sin(2 * phase)) * (
+        0.58 + 0.32 * np.sin(2 * u + v) + 0.13 * np.sin(4 * v - u)
+    )
+
+    # Faceted pea gravel collects in patches, with fine chips around the
+    # larger stones. Write a height field, not additional scene geometry.
+    rand = np.random.default_rng(670)
+    chips = np.zeros_like(field)
+    pigment = np.zeros_like(field)
+    for cx, cy in rand.uniform(0, 1024, (140, 2)):
+        spread = rand.uniform(12, 51)
+        for x, y in rand.normal((cx, cy), spread, (28, 2)):
+            size = 1.2 + 7.5 * rand.random() ** 4
+            reach = int(size + 1)
+            offsets = np.arange(-reach, reach + 1)
+            dx = (offsets - x % 1)[None, :]
+            dy = (offsets - y % 1)[:, None]
+            angle = rand.uniform(0, tau)
+            a = dx * cos(angle) + dy * sin(angle)
+            b = (dy * cos(angle) - dx * sin(angle)) * rand.uniform(1, 2)
+            edge = np.maximum(np.maximum(abs(a), abs(b)), 0.74 * abs(a + b))
+            h = np.clip((size - edge) * 0.68, 0, size * 0.38)
+            at = np.ix_(
+                (int(np.floor(y)) + offsets) % 1024,
+                (int(np.floor(x)) + offsets) % 1024,
+            )
+            pigment[at] = np.where(h > chips[at], rand.uniform(-99, 38), pigment[at])
+            chips[at] = np.maximum(chips[at], h)
+
+    # Cast tiny shadows along the same sun vector as the ground lightmap.
+    shade = np.zeros_like(field)
+    for step in range(1, 9):
+        caster = np.roll(chips, (step, round(-0.34 * step)), axis=(0, 1))
+        shade = np.maximum(shade, caster - chips - 0.38 * step)
+    sand_height = ripple * 1.08 + field * 0.029 + chips
+    tone = 217 + field * 5.1 + 14 * ripple + pigment - 92 * np.minimum(1, shade)
+    return sand_height, tone
+
+
+# Store fractured concrete in the spare channel of the sand tile. Branches
+# taper to hairlines. Stamp into neighbouring periods before filtering so
+# a fracture that crosses a UV seam continues on the other side.
+def fracture_tile():
+    rand = random.Random(891)
+    cracks = Image.new("L", (3072, 3072))
+    pen = ImageDraw.Draw(cracks)
+
+    def split(x, y, angle, steps, width):
+        for i in range(steps):
+            angle += rand.uniform(-0.66, 0.66)
+            stride = rand.uniform(3, 14)
+            u, v = x + stride * cos(angle), y + stride * sin(angle)
+            thickness = max(1, round(width * (1 - i / steps)))
+            for dx in (0, 1024, 2048):
+                for dy in (0, 1024, 2048):
+                    pen.line((x + dx, y + dy, u + dx, v + dy), 255, thickness)
+            if thickness > 2 and rand.random() < 0.17:
+                split(u, v, angle + rand.choice((-1, 1)), rand.randint(4, 15), 2)
+            x, y = u, v
+
+    for _ in range(32):
+        split(rand.randrange(1024), rand.randrange(1024), rand.random()*tau,
+              rand.randint(13, 53), rand.randint(3, 7))
+
+    def blur(radius):
+        return np.asarray(cracks.filter(ImageFilter.GaussianBlur(radius)), dtype="f")[
+            1024:2048, 1024:2048
+        ]
+
+    # A shallow pale bevel flanks the darker recessed fracture.
+    return 126 + 0.54 * blur(3.4) - 0.94 * blur(0.72)
+
+
+surface("relief.png", *windblown_sand(), fracture_tile())
 
 # Independent stream keeps fine detailing from shifting the district layout.
 fine = random.Random(647)
@@ -151,7 +240,9 @@ def rod(a, b, radius, col, n=6, end=None):
     u /= np.linalg.norm(u)
     v = np.cross(axis, u)
     if radius > 0.075 and abs(origin[0]) < 9 and abs(origin[2]) < 23:
-        n = max(n, 32)
+        n = 14 if radius > 0.29 else 8
+    if radius < 0.055:
+        n = min(n, 4)
     ring = [u * cos(t * tau / n) + v * sin(t * tau / n) for t in range(n)]
     for i, q in enumerate(ring):
         p = ring[i - 1]
@@ -495,10 +586,110 @@ for i in range(4):
     t = i * pi / 2 + 0.37
     rod((-0.46, 2.23, -6), (-0.46, 2.23 + sin(t), -6 + cos(t)), 0.058, ash, 4)
 
+wreck_end = len(vertices)
 plaster = ["b69470", "d9bc93", "caa375", "ab8163", "d4b588"]
 
 
+# Faded canvas shop awnings and woven balcony runners give the street a
+# history at eye level. Use a separate random stream for façade details.
+cloth = random.Random(1909)
+
+
+def frontage(floors):
+    dye = cloth.choice(["962f1e", "aa3d25", "1b6462", "34515a", "953421"])
+    if cloth.random() < 0.72:
+        width = cloth.uniform(3.6, 6.4)
+        center = cloth.uniform(-1.24, 1.24)
+        for s in sides:
+            x = center + s * width / 2
+            rod((x, 2.52, 3.47), (x, 2.02, 5.37), 0.041, iron, 5)
+            rod((x, 0.24, 5.37), (x, 2.02, 5.37), 0.045, iron, 5)
+        rod(
+            (center - width / 2, 2.02, 5.37),
+            (center + width / 2, 2.02, 5.37),
+            0.039,
+            iron,
+        )
+
+        def canopy(i, j):
+            u = i / 19
+            v = j / 5
+            return (
+                center + (u - 0.5) * width,
+                2.53
+                - 0.52 * v
+                - 0.18 * sin(v * pi)
+                + 0.04 * cos(u * 19 * pi)
+                - 0.11 * sin(pi * u),
+                3.51 + v * 1.86,
+            )
+
+        for i in range(19):
+            fabric = dye if i % 3 else "d0ae7e"
+            intact = cloth.choice([5, 5, 5, 4, 3])
+            for j in range(intact):
+                q = [
+                    canopy(i, j),
+                    canopy(i, j + 1),
+                    canopy(i + 1, j + 1),
+                    canopy(i + 1, j),
+                ]
+                face(q, fabric)
+                face(q[::-1], fabric, 0.56)
+            a, b = canopy(i, intact), canopy(i + 1, intact)
+            h = cloth.uniform(0.12, 0.29) if intact == 5 else cloth.uniform(0.4, 1.02)
+            face(
+                [
+                    a,
+                    (a[0] - 0.05, a[1] - h, a[2] + 0.1),
+                    (b[0] - 0.06, b[1] - h * 0.83, b[2] + 0.1),
+                    b,
+                ],
+                fabric,
+            )
+    for j in range(1, floors):
+        if cloth.random() < 0.45:
+            continue
+        x = cloth.choice([-1.25, 1.25])
+        y = j * 3 + 1.18
+        # Carved wood screen around a recessed opening.
+        for k in range(6):
+            box(x - 0.62 + k * 0.246, y + 0.59, 3.62, 0.048, 1.26, 0.053, iron)
+        for k in range(3):
+            box(x, y + k * 0.6, 3.62, 1.41, 0.057, 0.067, iron)
+        for k in range(8):
+            t = k / 8
+            x1 = x - 0.81 + 1.62 * t
+            x2 = x1 + 0.203
+            a = 3.64 + 0.045 * sin(k * 2)
+            b = 3.64 + 0.045 * sin((k + 1) * 2)
+            for v, w, c in [
+                (0, 0.09, "ddbc8c"),
+                (0.09, 1.36, dye),
+                (1.36, 1.45, "c2914d"),
+                (1.45, 1.68, dye),
+            ]:
+                face(
+                    [
+                        (x1, y - v, a),
+                        (x1, y - w, a + 0.05),
+                        (x2, y - w, b + 0.05),
+                        (x2, y - v, b),
+                    ],
+                    c,
+                )
+    # Loops of slack service cable break the rigid horizontal floor lines.
+    for h in [3.07, 3.35]:
+        prev = (-4.9, h, 3.74)
+        for i in range(1, 13):
+            t = i / 12
+            pt = (-4.9 + 9.8 * t, h - 0.52 * sin(t * pi), 3.75 + 0.14 * sin(t * 6))
+            rod(prev, pt, 0.019, ash, 3)
+            prev = pt
+
+
 def ruin(floors):
+    frontage(floors)
     col = pick(plaster)
     side = pick(sides)
     for j in range(floors):
@@ -635,26 +826,129 @@ for s in sides:
     for j in range(30):
         x, z = r(-65, 65), s * r(46, 79)
         box(x, 4, z, r(5, 12), r(8, 19), 8, pick(plaster))
-# Plastered watchtowers and distant domed rooftops.
-for x, z, h in [(-6, -44, 23), (21, -37, 19), (-19, 35, 22)]:
-    rod((x, 0, z), (x, h, z), 1.8, "ceb28b", 12, 1.13)
-    for y in [h - 6, h - 2]:
-        rod((x, y, z), (x, y + 0.6, z), 1.22, steel, 12, 1.88)
-        rod((x, y + 0.6, z), (x, y + 0.94, z), 1.88, sand, 12)
-    rod((x, h, z), (x, h + 3, z), 1.16, iron, 12, 0.09)
-    rod((x + 6, 0, z), (x + 6, 11, z), 4.12, "c2a574", 32)
-    for h in (9.2, 10.7, 11.0):
-        rod((x + 6, h, z), (x + 6, h + 0.2, z), 4.31, steel, 32)
-    for i in range(6):
-        rod(
-            (x + 6, 11 + 4 * sin(i * pi / 12), z),
-            (x + 6, 11 + 4 * sin((i + 1) * pi / 12), z),
-            4 * cos(i * pi / 12),
-            "697368",
-            20,
-            4 * cos((i + 1) * pi / 12),
-        )
 
+
+# The central skyline is visible along the entire length of the ice.
+# Open ring strips keep hidden end caps out of the bake and draw.
+def lathe(x, z, profile, count, ribs=False):
+    for (y, radius, colour), (top, end, _) in pairwise(profile):
+
+        def point(i, h, size):
+            t = i * tau / count
+            scale = size * (1.023 if ribs and i % 2 else 1)
+            return (x + scale * sin(t), h, z + scale * cos(t))
+
+        for i in range(count):
+            face(
+                [
+                    point(i, y, radius),
+                    point(i + 1, y, radius),
+                    point(i + 1, top, end),
+                    point(i, top, end),
+                ],
+                colour,
+            )
+
+
+def arcade(x, z, radius, bottom, count, w, h):
+    # Silhouetted pointed openings with a limestone archivolt.
+    for i in range(count):
+        t = i * tau / count
+
+        def at(u, v, t=t):
+            return (
+                x + radius * sin(t) + u * cos(t),
+                bottom + v,
+                z + radius * cos(t) - u * sin(t),
+            )
+
+        for j in range(-3, 3):
+            a, b = j / 3, (j + 1) / 3
+
+            def peak(q):
+                return h * (1 - 0.36 * abs(q) ** 1.5)
+
+            face(
+                [at(w * a, 0), at(w * b, 0), at(w * b, peak(b)), at(w * a, peak(a))],
+                "17161a",
+            )
+            face(
+                [
+                    at(w * a, peak(a)),
+                    at(w * b, peak(b)),
+                    at(w * b, peak(b) + 0.17),
+                    at(w * a, peak(a) + 0.17),
+                ],
+                "f6cc85",
+            )
+
+
+for x, z, h in [(-6, -44, 23), (21, -37, 19), (-19, 35, 22)]:
+    lathe(
+        x,
+        z,
+        [
+            (0, 1.81, "ceb28b"),
+            (h - 6, 1.31, steel),
+            (h - 5.55, 1.99, sand),
+            (h - 5.27, 1.99, iron),
+            (h - 5.26, 1.18, "dcb88a"),
+            (h - 2.3, 1.1, steel),
+            (h - 1.8, 1.68, sand),
+            (h - 1.53, 1.68, iron),
+            (h - 1.52, 0.92, "c99565"),
+            (h, 0.92, sand),
+            (h + 0.18, 1.12, "38535a"),
+            (h + 0.83, 0.98, iron),
+            (h + 2.94, 0.11, sand),
+            (h + 4, 0.015, sand),
+        ],
+        20,
+    )
+    arcade(x, z, 1.201, h - 5.22, 9, 0.28, 2.38)
+    for i in range(16):
+        a = i * tau / 16
+        dx, dz = x + 1.9 * sin(a), z + 1.9 * cos(a)
+        rod((dx, h - 5.28, dz), (dx, h - 4.48, dz), 0.049, iron, 4)
+    lathe(x, z, [(h - 4.52, 1.94, steel), (h - 4.41, 1.94, steel)], 16)
+    x += 6
+    lathe(
+        x,
+        z,
+        [
+            (0, 4.12, "c2a574"),
+            (8.4, 4.12, iron),
+            (8.65, 4.43, sand),
+            (8.92, 4.43, "d5ae7a"),
+            (8.94, 4.12, "d5ae7a"),
+            (11, 4.12, steel),
+            (11.23, 4.45, "9f7447"),
+            (11.51, 4.45, sand),
+            (11.57, 4, sand),
+        ],
+        32,
+    )
+    arcade(x, z, 4.135, 9, 18, 0.47, 1.61)
+    lathe(
+        x,
+        z,
+        [
+            (11.57, 4, "2b6866"),
+            (12.32, 4.08, "407d78"),
+            (13.34, 3.89, "326963"),
+            (14.2, 3.38, "336762"),
+            (15.05, 2.37, "366660"),
+            (15.68, 1.12, "386768"),
+            (16.19, 0.31, "e0aa58"),
+            (16.39, 0.31, sand),
+            (16.67, 0.11, sand),
+            (18.35, 0.024, sand),
+        ],
+        48,
+        True,
+    )
+
+palms_start = len(vertices)
 # Drooping utility wires and palms.
 for s in sides:
     last = None
@@ -698,13 +992,13 @@ for s in sides:
                 col = pick(["605b33", "63512b", "3f4527", "80703a"])
                 face(p, col)
                 face(p[::-1], col)
-                for m in range(4):
-                    u = a + m / 24
+                for m in range(2):
+                    u = a + m / 12
                     tip = u + fine.uniform(0.04, 0.12)
                     q = [
                         leaf(u, 0),
-                        leaf(u + 0.041, 0),
-                        leaf(tip + 0.02, -w),
+                        leaf(u + 0.082, 0),
+                        leaf(tip + 0.047, -w),
                         leaf(tip, -w),
                     ]
                     face(q, col)
@@ -725,15 +1019,16 @@ def bank(x, z):
     return (
         x,
         -0.115
-        + h * (0.32 + wave)
+        # Keep isolated troughs from exposing the outer ice plane.
+        + h * max(0.158, 0.32 + wave)
         + max(0, min(1, edge - 4)) * (0.56 + 0.42 * sin(x + z * 0.68)),
         z,
     )
 
 
-grid = np.r_[np.arange(0, 4.6, 0.085), np.arange(4.6, 14, 0.27), 17, 24, 40, 80]
+grid = np.r_[np.arange(0, 4.6, 0.17), np.arange(4.6, 14, 0.44), 17, 24, 40, 80]
 xs = np.r_[-grid[:0:-1], grid]
-zs = np.r_[-80, -40, -32, np.arange(-28, 28, 0.17), 32, 40, 80]
+zs = np.r_[-80, -40, -32, np.arange(-28, 28, 0.28), 32, 40, 80]
 ground_start = len(vertices)
 for x, u in pairwise(xs):
     for z, v in pairwise(zs):
@@ -745,12 +1040,51 @@ for x, u in pairwise(xs):
             1.0,
         )
 terrain = (ground_start, len(vertices))
+
+
+# Sample the actual two triangles of each cell. The analytic bank has
+# sub-grid ripples that can leave small debris suspended above a hollow.
+elevations = np.array([[bank(x, z)[1] for z in zs] for x in xs])
+
+
+def ground(x, z):
+    i = xs.searchsorted(x) - 1
+    j = zs.searchsorted(z) - 1
+    u = (x - xs[i]) / (xs[i + 1] - xs[i])
+    v = (z - zs[j]) / (zs[j + 1] - zs[j])
+    a = elevations[i, j]
+    b = elevations[i + 1, j + 1]
+    if u < v:
+        return (1 - v) * a + (v - u) * elevations[i, j + 1] + u * b
+    return (1 - u) * a + (u - v) * elevations[i + 1, j] + v * b
+
+
 # Broken masonry with chipped, offset fracture planes and gravel.
+# Small gravel is drawn into the ground texture instead of being
+# submitted again for every camera. Keep the biggest chunks in 3D.
+gravel = Image.new("L", (1024, 2048), 192)
+scatter = ImageDraw.Draw(gravel)
+
+
+def pebble(x, z, size):
+    u, v = 512 + x * 32, 1024 + z * 32
+    w = max(0.55, size * 32)
+    scatter.ellipse((u - w * 1.35, v - w * 0.4, u + w * 0.7, v + w * 1.55), 72)
+    scatter.polygon(
+        [(u - w, v), (u - w * 0.3, v - w), (u + w, v - w * 0.5), (u + w * 0.46, v + w)],
+        110,
+    )
+    scatter.line((u - w * 0.3, v - w, u + w, v - w * 0.5), 233, 1)
+
+
 for i in range(4750):
     x = pick(sides) * (2.97 + random.random() ** 1.55 * 10)
     z = r(-27, 27)
-    y = bank(x, z)[1]
+    y = ground(x, z)
     size = r(0.026, 0.19) * min(3, (abs(x) - 2.56) * 0.74) * (1 if i < 1600 else 0.33)
+    if size < 0.164:
+        pebble(x, z, size)
+        continue
     frame(x, z, r(0, pi), r(-0.28, 0.28))
     origin[1] = y - 0.015
     y = 0.0
@@ -758,7 +1092,7 @@ for i in range(4750):
     if i % 9 == 0:
         box(0, y, 0, size * 1.7, size * 0.53, size, col, size * r(-0.5, 0.5))
         continue
-    n = 7 if size > 0.13 else 4
+    n = 5
     h = size * r(0.25, 1.1)
     l = r(0.65, 1.5)
     ring = [
@@ -769,7 +1103,7 @@ for i in range(4750):
         for j in range(n)
     ]
     prev = None
-    for scale, level in [(0.85, -0.54), (1, 0.35), (0.66, 0.88)]:
+    for scale, level in [(1, -0.29), (0.69, 0.83)]:
         row = [(u * scale, y + h * (level + r(-0.2, 0.2)), v * scale) for u, v in ring]
         if prev:
             for k in range(n):
@@ -846,7 +1180,7 @@ def slab(width, length, depth):
                 tint = pick(concrete) if level < 0.44 else "d9c6ae"
                 face([prev[i - 1], prev[i], q, p], tint, r(0.61, 1.12))
                 if level < 0.44:
-                    for _ in range(2):
+                    for _ in range(1 if i % 3 == 0 else 0):
                         u = r(0.15, 0.85)
                         chip(
                             p[0] * u + q[0] * (1 - u),
@@ -907,12 +1241,30 @@ def slab(width, length, depth):
         )
 
 
+fine_wall = random.Random(792)
+
+
 def broken_wall():
     for j in range(6):
         for i in range(6 - j + random.randrange(2)):
             x = 0.318 * (i - 2.5) + 0.15 * (j % 2)
             y = 0.143 * j
             brick = pick(clay)
+            if j == 0:
+                # Continue each tilted wall down through the dune, preserving
+                # the clay courses even where the uphill end is buried.
+                for course in range(1, 6):
+                    box(
+                        x,
+                        -0.143 * course,
+                        0.0,
+                        0.308,
+                        0.134,
+                        0.193,
+                        fine_wall.choice(clay),
+                    )
+                    box(x, -0.143 * course - 0.069, 0.0, 0.318, 0.019, 0.188, "a89881")
+                box(x, -1.31, 0.0, 0.318, 1.09, 0.211, "756658")
             box(x, y, 0.0, 0.306, 0.132, 0.192, brick, r(-0.012, 0.012))
             box(x, y - 0.069, 0, 0.318, 0.019, 0.188, "b4a58c")
             if random.random() < 0.55:
@@ -955,18 +1307,18 @@ for s, locations in [
         x = s * r(5.3, 6.55)
         yaw = -s * r(0.44, 1.38)
         frame(x, z, yaw, r(-0.31, 0.31), r(0.28, 0.94))
-        origin[1] = bank(x, z)[1] + 0.21
+        origin[1] = ground(x, z) + 0.14
         slab(r(1.16, 2.39), r(1.04, 2.13), r(0.22, 0.41))
         frame(x + s * 1.14, z + 0.46, yaw - 1, r(-0.5, 0.5), r(-0.52, 0.36))
-        origin[1] = bank(x + s * 1.14, z + 0.46)[1] + 0.14
+        origin[1] = ground(x + s * 1.14, z + 0.46) - 0.028
         broken_wall()
         if j % 2 == 0:
             frame(x - 0.44 * s, z - 1.19, yaw, 0.23, -0.35)
-            origin[1] = bank(x - 0.44 * s, z - 1.19)[1] + 0.1
+            origin[1] = ground(x - 0.44 * s, z - 1.19) - 0.05
             roofing()
         for i in range(58):
             u, v = x + r(-1.75, 1.77), z + r(-1.83, 1.85)
-            height = bank(u, v)[1]
+            height = ground(u, v)
             frame(u, v, r(-pi, pi), r(-0.54, 0.54), r(-0.44, 0.44))
             origin[1] = height - 0.044
             if i < 14:
@@ -988,7 +1340,10 @@ for s, locations in [
             u = s * r(2.92, 6.88)
             v = z + r(-2.65, 2.65)
             size = 0.012 + random.random() ** 3 * 0.068
-            chip(u, bank(u, v)[1] - 0.006, v, size, pick(chip_colors))
+            if size < 0.072:
+                pebble(u, v, size)
+            else:
+                chip(u, ground(u, v) - 0.006, v, size, pick(chip_colors))
 
 data = np.asarray(vertices, dtype="f")
 vertices.clear()
@@ -1053,6 +1408,17 @@ ao[start:stop] = avg[ids] * (
     0.91 + 0.09 * np.sin(z[start:stop] * 0.5 + x[start:stop] * 1.5)
 )
 data[:, 5:8] *= ao[:, None]
+
+# Project opaque geometry along the sun direction into a depth buffer.
+# Store visibility in vertex alpha for objects and a continuous lightmap
+# on the bank and ice. No shadow draw of this mesh is needed at runtime.
+bake(root, data, terrain, gravel)
+# U tile offset tags metal, concrete, palm foliage, sand and rubble.
+for category, (a, b) in enumerate(
+    pairwise([0, wreck_end, palms_start, start, stop, len(data)])
+):
+    data[a:b, 3] += 128 * category
+
 # Blend normals over wind ripples and curved aircraft skin, keeping fractures sharp.
 export(
     root / "quarter.glb",
@@ -1060,5 +1426,5 @@ export(
     indices,
     smooth_ranges=[terrain, shell],
     compact=True,
-    projected_uvs=True,
+    landscape=True,
 )

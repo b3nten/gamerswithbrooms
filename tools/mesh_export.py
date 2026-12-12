@@ -1,9 +1,43 @@
-"""Write a single indexed GLB primitive from position/UV/RGBA quads."""
+"""Write indexed GLB primitives from position/UV/RGBA quads."""
 
 import json
 import struct
 
 import numpy as np
+
+
+def house_faces(venue, data, triangles):
+    """Keep entire intersecting triangles. The extra 0.6 m covers flags,
+    the arena crowd, and the lanterns' sway. Larger
+    excursions stay in the house primitive regardless of rest position.
+    See house_only in client/src/lake.rs for the conservative camera limit.
+    """
+    xyz = data[triangles, :3]
+    lo, hi = xyz.min(axis=1), xyz.max(axis=1)
+    near = (
+        (hi[:, 2] >= -24.6) & (lo[:, 2] <= -7.4) & (lo[:, 0] <= 13) & (hi[:, 0] >= -13)
+    )
+    mode = np.rint(data[triangles, 8] * 255) * (16 / 255)
+    if venue == "alps":
+        # Tree cards rotate toward the camera. The train and gondola stay
+        # beyond the far end, moving parallel to the X axis.
+        near |= (abs(mode - 4) < 0.5).any(axis=1)
+    elif venue == "atlantis":
+        # Match the overhead cutaway in atlantis/street.wesl. The roof,
+        # animals and plankton cannot appear in the house camera. Keep
+        # entire triangles where an arch crosses the three-metre plane.
+        material = np.rint(mode)
+        hidden = np.isin(material, (7, 8, 11)) | (
+            (material < 4.5) & (xyz[:, :, 1] > 3)
+        )
+        near &= ~hidden.all(axis=1)
+    elif venue == "kyoto":
+        # Detached maple leaves drift over the path. Cranes remain beyond the shrine.
+        near |= ((mode > 12.96) & (mode < 15)).any(axis=1)
+    elif venue == "eclipse":
+        near |= (abs(mode - 5) < 0.5).any(axis=1)  # Cinders
+    assert near.any() and not near.all()
+    return near
 
 
 def export(
@@ -13,7 +47,7 @@ def export(
     smooth_trim=False,
     smooth_ranges=(),
     compact=False,
-    projected_uvs=False,
+    landscape=False,
 ):
     data = np.array(vertices, dtype="<f4")
     # Smooth adjacent loft sections while retaining hard edges on stamped trim.
@@ -48,9 +82,31 @@ def export(
         _, unique, indices = np.unique(
             packed[idx], axis=0, return_index=True, return_inverse=True
         )
+        # np.unique sorts by position. Restore first-use order so nearby
+        # triangles fetch adjacent attributes and gzip sees local patterns.
+        order = unique.argsort()
+        remap = np.empty_like(order)
+        remap[order] = np.arange(len(order))
+        indices = remap[indices.ravel()]
+        unique = unique[order]
         data = data[idx[unique]]
         normals = normals[idx[unique]]
         print(len(data), "vertices,", len(indices) // 3, "triangles")
+    if landscape:
+        triangles = np.asarray(indices).reshape(-1, 3)
+        near = house_faces(path.parent.name, data, triangles)
+        for target, mask in ((path.with_name("house.glb"), near), (path, ~near)):
+            # Split after smoothing so boundary vertices have identical normals.
+            used, elements = np.unique(triangles[mask].ravel(), return_inverse=True)
+            write_glb(
+                target, data[used], normals[used], elements, small=len(used) < 65536
+            )
+        print("House", near.sum(), "outer", (~near).sum())
+    else:
+        write_glb(path, data, normals, indices)
+
+
+def write_glb(path, vertices, normal, elements, small=False):
     binary = bytearray()
     views, accessors = [], []
 
@@ -69,37 +125,32 @@ def export(
         )
         return len(views) - 1
 
-    attrs = {
-        "POSITION": add(data[:, :3], "VEC3"),
-        "TEXCOORD_0": add(data[:, 3:5], "VEC2"),
-        "COLOR_0": add(np.rint(data[:, 5:] * 255).astype("u1"), "VEC4", 5121),
-    }
-    accessors[attrs["COLOR_0"]]["normalized"] = True
-    attrs["NORMAL"] = add(normals, "VEC3")
-    if projected_uvs:
-        # Match the dominant-axis UV projection in desert.py. The tangent
-        # frame transforms relief in the same direction across adjacent faces.
-        axis = np.argmax(abs(normals), axis=1)
-        u = np.eye(3, dtype="f")[np.where(axis == 0, 2, 0)]
-        v = np.eye(3, dtype="f")[np.where(axis == 1, 2, 1)]
-        tangent = u - normals * (u * normals).sum(1, keepdims=True)
-        tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-9)
-        sign = np.where((np.cross(normals, tangent) * v).sum(1) < 0, -1, 1)
-        attrs["TANGENT"] = add(np.column_stack((tangent, sign)).astype("<f4"), "VEC4")
+    def primitive(vertices, normal, elements):
+        attrs = {
+            "POSITION": add(vertices[:, :3], "VEC3"),
+            "TEXCOORD_0": add(vertices[:, 3:5], "VEC2"),
+            "COLOR_0": add(np.rint(vertices[:, 5:] * 255).astype("u1"), "VEC4", 5121),
+            "NORMAL": add(normal, "VEC3"),
+        }
+        accessors[attrs["COLOR_0"]]["normalized"] = True
+        accessors[attrs["POSITION"]].update(
+            min=vertices[:, :3].min(0).tolist(), max=vertices[:, :3].max(0).tolist()
+        )
+        index = add(
+            np.asarray(elements, dtype="<u2" if small else "<u4"),
+            "SCALAR",
+            5123 if small else 5125,
+        )
+        binary.extend(bytes(-len(binary) % 4))
+        return {"attributes": attrs, "indices": index}
 
-    accessors[0].update(
-        min=data[:, :3].min(0).tolist(), max=data[:, :3].max(0).tolist()
-    )
-    primitive = {
-        "attributes": attrs,
-        "indices": add(np.array(indices, dtype="<u4"), "SCALAR", 5125),
-    }
+    primitives = [primitive(vertices, normal, elements)]
     doc = {
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
-        "meshes": [{"primitives": [primitive]}],
+        "meshes": [{"primitives": primitives}],
         "buffers": [{"byteLength": len(binary)}],
         "bufferViews": views,
         "accessors": accessors,
