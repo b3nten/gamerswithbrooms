@@ -1,0 +1,688 @@
+use crate::{MainView, physics};
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::{
+        RenderTarget,
+        visibility::{RenderLayers, VisibilityRange},
+    },
+    core_pipeline::tonemapping::Tonemapping,
+    ecs::system::SystemParam,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster},
+    mesh::Indices,
+    prelude::*,
+    reflect::TypePath,
+    render::render_resource::{AsBindGroup, PrimitiveTopology, TextureFormat},
+    shader::ShaderRef,
+};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+pub struct LakePlugin;
+
+impl Plugin for LakePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((
+            MaterialPlugin::<Lake>::default(),
+            MaterialPlugin::<Sky>::default(),
+            MaterialPlugin::<Flurries>::default(),
+            MaterialPlugin::<Glow>::default(),
+        ))
+        .insert_resource(DirectionalLightShadowMap { size: 1024 })
+        .add_systems(Update, (firelight, configure_scenery))
+        .add_systems(
+            PostUpdate,
+            mirror
+                .after(crate::draw)
+                .before(TransformSystems::Propagate),
+        );
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Lake {
+    #[texture(0)]
+    #[sampler(1)]
+    inclusions: Handle<Image>,
+    #[texture(2)]
+    glaze: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    reflection: Handle<Image>,
+    #[uniform(5)]
+    lines: Vec4,
+    #[uniform(6)]
+    lights: [Vec4; 7],
+}
+
+impl Material for Lake {
+    fn fragment_shader() -> ShaderRef {
+        "lake/ice.wesl".into()
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Sky {
+    #[texture(0)]
+    #[sampler(1)]
+    stars: Handle<Image>,
+    #[texture(2)]
+    aurora: Handle<Image>,
+}
+
+impl Material for Sky {
+    fn fragment_shader() -> ShaderRef {
+        "lake/sky.wesl".into()
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Glow {
+    #[uniform(0)]
+    source: Vec4,
+}
+
+impl Material for Glow {
+    fn fragment_shader() -> ShaderRef {
+        "lake/glow.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Flurries {}
+
+impl Material for Flurries {
+    fn vertex_shader() -> ShaderRef {
+        "lake/flurries.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        Self::vertex_shader()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+}
+
+fn snowfall() -> Mesh {
+    let mut centers = Vec::new();
+    let mut corners = Vec::new();
+    let mut indices = Vec::new();
+    for index in 0..3100_u16 {
+        let sequence = index as f32;
+        let center = [
+            36. * (sequence * 0.8191725).fract() - 18.8,
+            12. * (sequence * 0.6710436).fract(),
+            68. * (sequence * 0.5497005).fract() - 34.,
+        ];
+        let first = index * 4;
+        centers.extend([center; 4]);
+        corners.extend([[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
+        indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, centers)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners)
+    .with_inserted_indices(Indices::U16(indices))
+}
+
+#[derive(Component)]
+struct Mirror;
+
+#[derive(Component)]
+struct Hearth;
+
+#[derive(Component)]
+struct Halo;
+
+pub fn view_layers() -> RenderLayers {
+    RenderLayers::layer(0).with(1)
+}
+
+fn reflection_layers() -> RenderLayers {
+    RenderLayers::layer(0).with(2)
+}
+
+pub fn fog() -> DistanceFog {
+    DistanceFog {
+        color: Color::srgb_u8(61, 92, 141),
+        falloff: FogFalloff::Exponential { density: 0.008 },
+        ..default()
+    }
+}
+
+type ReflectionView = (With<Mirror>, Without<MainView>);
+type LightSprite = (With<Halo>, Without<MainView>, Without<Mirror>);
+
+fn mirror(
+    main: Single<(&Transform, &Projection), With<MainView>>,
+    mut mirrors: Query<(&mut Transform, &mut Projection, &mut Camera), ReflectionView>,
+    mut halos: Query<&mut Transform, LightSprite>,
+) {
+    let (eye, projection) = *main;
+    for (mut pose, mut lens, mut camera) in &mut mirrors {
+        camera.is_active = matches!(projection, Projection::Perspective(_));
+        if let Projection::Perspective(main_lens) = projection {
+            let flip = Vec3::new(1., -1., 1.);
+            *pose = Transform::from_translation(eye.translation * flip)
+                .looking_to(*eye.forward() * flip, -*eye.up() * flip);
+            if let Projection::Perspective(ref mut reflected) = *lens {
+                reflected.fov = main_lens.fov;
+            }
+        }
+    }
+    for mut pose in &mut halos {
+        pose.rotation = if matches!(projection, Projection::Orthographic(_)) {
+            Quat::from_rotation_x(-FRAC_PI_2)
+        } else {
+            Quat::from_rotation_y(
+                (eye.translation.x - pose.translation.x)
+                    .atan2(eye.translation.z - pose.translation.z),
+            )
+        };
+    }
+}
+
+fn firelight(time: Res<Time>, mut fires: Query<&mut PointLight, With<Hearth>>) {
+    let seconds = time.elapsed_secs();
+    for mut light in &mut fires {
+        light.intensity = 78000.
+            + 2130. * (seconds * 15.).sin()
+            + 1950. * (seconds * 9.5).sin()
+            + 1080. * (seconds * 35.).sin();
+    }
+}
+
+#[derive(SystemParam)]
+pub struct LakeAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    water: ResMut<'w, Assets<Lake>>,
+    skies: ResMut<'w, Assets<Sky>>,
+    flurries: ResMut<'w, Assets<Flurries>>,
+    glow: ResMut<'w, Assets<Glow>>,
+}
+
+fn prop(handle: Handle<WorldAsset>, at: Vec3, angle: f32, size: f32) -> impl Scene {
+    bsn! {
+        WorldAssetRoot(handle)
+        Transform { translation: at, rotation: Quat::from_rotation_y(angle), scale: Vec3::splat(size) }
+    }
+}
+
+fn spotlight(model: Handle<WorldAsset>, at: Vec3, lens: Vec3, aim: Vec3) -> impl Scene {
+    let bearing = (aim.x - at.x).atan2(aim.z - at.z);
+    let direction = Transform::from_translation(lens)
+        .looking_at(aim, Vec3::Y)
+        .rotation;
+    bsn! {
+        #IceLight Transform Visibility
+        Children [
+            @prop(model, at, bearing, 1.)
+            --
+            SpotLight {
+                color: Color::srgb_u8(255, 237, 210), intensity: 81000., radius: 0.11,
+                range: 10.3, inner_angle: 0.36, outer_angle: 0.88
+            }
+            Transform { translation: lens, rotation: direction }
+        ]
+    }
+}
+
+const CABIN: Vec3 = Vec3::new(-10.9, 0.62, -11.5);
+const PORCH_YAW: f32 = 1.03;
+const FIRE: Vec3 = Vec3::new(5.47, 0.07, -13.6);
+
+fn cabin(
+    lodge: Handle<WorldAsset>,
+    sled: Handle<WorldAsset>,
+    skis: Handle<WorldAsset>,
+) -> impl Scene {
+    bsn! {
+        #NorthShore Transform { translation: CABIN, rotation: Quat::from_rotation_y(PORCH_YAW) } Visibility
+        Children [
+            WorldAssetRoot(lodge)
+            --
+            @prop(sled, Vec3::new(-2.05, -0.013, 3.66), 0.14, 1.)
+            --
+            @prop(skis, Vec3::new(1.86, -0.065, 3.36), -0.17, 1.)
+            --
+            PointLight { color: Color::srgb_u8(255, 173, 92), intensity: 62000., radius: 0.24, range: 7. }
+            Transform { translation: Vec3::new(-0.94, 2.19, 3.38) }
+            --
+            PointLight { color: Color::srgb_u8(255, 173, 92), intensity: 62000., radius: 0.24, range: 7. }
+            Transform { translation: Vec3::new(0.94, 2.19, 3.38) }
+            --
+            PointLight { color: Color::srgb_u8(255, 155, 64), intensity: 39500., radius: 0.62, range: 6. }
+            Transform { translation: Vec3::new(-3.85, 1.87, -0.44) }
+            --
+            PointLight { color: Color::srgb_u8(255, 166, 72), intensity: 19300., radius: 0.55, range: 4. }
+            Transform { translation: Vec3::new(0., 4.02, 2.28) }
+        ]
+    }
+}
+
+fn camp(
+    pit: Handle<WorldAsset>,
+    bench: Handle<WorldAsset>,
+    logs: Handle<WorldAsset>,
+    flask: Handle<WorldAsset>,
+) -> impl Scene {
+    bsn! {
+        #WarmingPlace Transform { translation: FIRE } Visibility
+        Children [
+            WorldAssetRoot(pit)
+            --
+            #TeaBreak Transform { translation: Vec3::new(0.48, -0.012, -1.76), rotation: Quat::from_rotation_y(-0.24) } Visibility
+            Children [
+                @prop(bench.clone(), Vec3::ZERO, 0., 1.)
+                --
+                @prop(flask, Vec3::new(0.51, 0.471, 0.), 0.06, 1.)
+            ]
+            --
+            @prop(bench, Vec3::new(1.85, -0.012, 0.42), -1.82, 1.)
+            --
+            @prop(logs, Vec3::new(-0.89, -0.012, -2.57), -0.35, 1.)
+        ]
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+enum Scenery {
+    NearTree,
+    FarTree,
+    ReflectedTree,
+    Background,
+}
+
+fn tree_ranges(webgl: bool) -> [VisibilityRange; 2] {
+    // Bevy 0.20.1's dither shader expects a 1024-byte uniform at binding 14
+    // on WebGL2, but the pipeline declares 16 bytes. Abrupt ranges use CPU culling only.
+    let transition = if webgl { 17.0..17.0 } else { 15.0..19.0 };
+    [
+        VisibilityRange {
+            end_margin: transition.clone(),
+            ..default()
+        },
+        VisibilityRange {
+            start_margin: transition,
+            end_margin: 150.0..150.0,
+            ..default()
+        },
+    ]
+}
+
+// Render layers, LOD ranges and shadow flags apply to mesh children, not scene roots.
+fn configure_scenery(
+    mut commands: Commands,
+    meshes: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    scenery: Query<&Scenery>,
+) {
+    for entity in &meshes {
+        let Some(kind) = parents
+            .iter_ancestors(entity)
+            .find_map(|id| scenery.get(id).ok())
+        else {
+            continue;
+        };
+        let mut mesh = commands.entity(entity);
+        mesh.insert(NotShadowCaster);
+        // Layer 0 is shared, 1 is the main view and 2 is the ice reflection.
+        let [near, far] = tree_ranges(cfg!(target_arch = "wasm32"));
+        match kind {
+            Scenery::NearTree => {
+                mesh.insert((RenderLayers::layer(1), near));
+            }
+            Scenery::FarTree => {
+                mesh.insert((RenderLayers::layer(1), far));
+            }
+            Scenery::ReflectedTree => {
+                mesh.insert(RenderLayers::layer(2));
+            }
+            Scenery::Background => {}
+        }
+    }
+}
+
+fn woodland(
+    commands: &mut Commands,
+    root: Entity,
+    fir: [Handle<WorldAsset>; 2],
+    spruce: [Handle<WorldAsset>; 2],
+    line: Handle<WorldAsset>,
+) {
+    let mut seed = 62131_u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as f32 / u32::MAX as f32
+    };
+    let mut place = |model, kind: Scenery, at, yaw, scale| {
+        commands
+            .spawn_scene(prop(model, at, yaw, scale))
+            .insert((kind, ChildOf(root)));
+    };
+    for side in [-1., 1.] {
+        let mut plant = |tree: &[Handle<WorldAsset>; 2], at, yaw, scale| {
+            place(tree[0].clone(), Scenery::NearTree, at, yaw, scale);
+            place(tree[1].clone(), Scenery::FarTree, at, yaw, scale);
+            place(tree[1].clone(), Scenery::ReflectedTree, at, yaw, scale);
+        };
+        for index in -6..=6 {
+            let along_valley = if side > 0. && (-4..=-3).contains(&index) {
+                3.4
+            } else {
+                0.
+            };
+            let mut across = side * (10.7 + random() * 6.5 + along_valley);
+            let along = index as f32 * 4.38 + 2.65 * random();
+            let local = Quat::from_rotation_y(-PORCH_YAW) * (Vec3::new(across, 0., along) - CABIN);
+            if local.x.abs() < 6.2 && local.z.abs() < 6.3 {
+                across = -19.8 - 1.6 * (index as f32).sin();
+            }
+            let tree = if random() > 0.48 { &fir } else { &spruce };
+            let at = Vec3::new(across, -0.33, along);
+            let yaw = random() * TAU;
+            let scale = 0.54 + 0.86 * random();
+            plant(tree, at, yaw, scale);
+        }
+        for index in -3..=3 {
+            let across = index as f32 * 4.66 + 2.4 * random();
+            let along = side * (31. + 6. * random());
+            if side < 0. && (2.0..14.0).contains(&across) {
+                continue;
+            }
+            let tree = if random() > 0.5 { &fir } else { &spruce };
+            let at = Vec3::new(across, -0.23, along);
+            let yaw = random() * TAU;
+            let scale = 0.47 + random() * 0.72;
+            plant(tree, at, yaw, scale);
+        }
+        for index in -1..=1 {
+            let along = index as f32 * 32.;
+            place(
+                line.clone(),
+                Scenery::Background,
+                Vec3::new(side * 24., 0.4, along),
+                -side * FRAC_PI_2,
+                1.13,
+            );
+            place(
+                line.clone(),
+                Scenery::Background,
+                Vec3::new(along, if index == 0 { -4.6 } else { 0.6 }, side * 51.),
+                if side < 0. { 0. } else { PI },
+                1.0,
+            );
+        }
+    }
+}
+
+impl LakeAssets<'_> {
+    pub fn spawn(mut self, commands: &mut Commands, assets: &AssetServer) -> Vec<UntypedHandle> {
+        let mut loading = Vec::new();
+        let mut load = |name: &str| {
+            let handle: Handle<WorldAsset> =
+                assets.load(GltfAssetLabel::Scene(0).from_asset(format!("lake/{name}.glb")));
+            loading.push(handle.clone().untyped());
+            handle
+        };
+        let root = commands
+            .spawn_scene(bsn! {
+                #Moonrise Transform Visibility
+                Children [
+                    @camp(load("firepit"), load("bench"), load("logs"), load("flask"))
+                    --
+                    @cabin(load("cabin"), load("sled"), load("skis"))
+                ]
+            })
+            .id();
+        commands.spawn((
+            WorldAssetRoot(load("shore")),
+            Scenery::Background,
+            ChildOf(root),
+        ));
+        woodland(
+            commands,
+            root,
+            [load("fir"), load("fir_lod")],
+            [load("spruce"), load("spruce_lod")],
+            load("treeline"),
+        );
+        commands.spawn((
+            Mesh3d(self.meshes.add(snowfall())),
+            MeshMaterial3d(self.flurries.add(Flurries {})),
+            RenderLayers::layer(1),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        let fixture = load("spotlight");
+        let mut lights = [Vec4::ZERO; 7];
+        let halo = self.meshes.add(Rectangle::new(3.3, 3.3));
+        let glare = self.glow.add(Glow {
+            source: Vec4::new(0.78, 0.68, 0.52, 0.),
+        });
+        for (index, slot) in lights[..6].iter_mut().enumerate() {
+            let side = if index % 2 == 0 { -1. } else { 1. };
+            let end = (index / 2) as f32 - 1.;
+            let at = Vec3::new(side * 4.45, 0.018, end * 19.8);
+            let aim = Vec3::Z * end * physics::TEE;
+            let lens = at + Vec3::Y * 0.435 + (aim - at).normalize() * 0.15;
+            commands
+                .spawn_scene(spotlight(fixture.clone(), at, lens, aim))
+                .insert(ChildOf(root));
+            *slot = lens.extend(aim.z);
+            commands.spawn((
+                Halo,
+                Mesh3d(halo.clone()),
+                MeshMaterial3d(glare.clone()),
+                Transform::from_translation(lens).with_scale(Vec3::splat(0.54)),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
+        let cabin_rotation = Quat::from_rotation_y(PORCH_YAW);
+        let lamplight = self.glow.add(Glow {
+            source: Vec4::new(0.65, 0.29, 0.071, 0.),
+        });
+        for side in [-0.939, 0.939] {
+            let at = CABIN + cabin_rotation * Vec3::new(side, 2.188, 3.27);
+            commands.spawn((
+                Halo,
+                Mesh3d(halo.clone()),
+                MeshMaterial3d(lamplight.clone()),
+                Transform::from_translation(at),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
+        let chimney = CABIN + cabin_rotation * Vec3::new(-1.93, 6.32, -0.55);
+        commands.spawn((
+            Halo,
+            Mesh3d(self.meshes.add(Rectangle::new(5., 5.))),
+            MeshMaterial3d(self.glow.add(Glow {
+                source: Vec4::new(0.4, 0.53, 0.72, 2.),
+            })),
+            Transform::from_translation(chimney + Vec3::Y * 2.4),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        let flame = FIRE + Vec3::Y * 0.74;
+        lights[6] = flame.extend(0.);
+        commands.spawn((
+            Hearth,
+            PointLight {
+                color: Color::srgb_u8(255, 130, 47),
+                radius: 0.38,
+                range: 8.,
+                ..default()
+            },
+            Transform::from_translation(flame),
+            ChildOf(root),
+        ));
+        commands.spawn((
+            Halo,
+            Mesh3d(halo),
+            MeshMaterial3d(self.glow.add(Glow {
+                source: Vec4::new(1., 0.31, 0.041, 1.),
+            })),
+            Transform::from_translation(flame),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        let reflection = self.images.add(Image::new_target_texture(
+            512,
+            288,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        commands.spawn((
+            Mirror,
+            reflection_layers(),
+            Camera3d::default(),
+            Camera {
+                order: -1,
+                ..default()
+            },
+            RenderTarget::Image(reflection.clone().into()),
+            Tonemapping::ReinhardLuminance,
+            Msaa::Off,
+            crate::perspective(),
+            fog(),
+        ));
+        let mut texture = |path: &'static str, srgb: bool| {
+            let handle: Handle<Image> = assets
+                .load_builder()
+                .with_settings(move |settings: &mut ImageLoaderSettings| {
+                    settings.is_srgb = srgb;
+                    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                        address_mode_u: ImageAddressMode::Repeat,
+                        address_mode_v: ImageAddressMode::Repeat,
+                        ..ImageSamplerDescriptor::linear()
+                    });
+                })
+                .load(path);
+            loading.push(handle.clone().untyped());
+            handle
+        };
+        let material = self.water.add(Lake {
+            inclusions: texture("lake/inclusions.png", false),
+            glaze: texture("lake/glaze.png", false),
+            reflection,
+            lines: Vec4::new(physics::SIDE, physics::TEE, physics::HOUSE, physics::HOG),
+            lights,
+        });
+        let ice = self.meshes.add(Plane3d::default().mesh().size(130., 130.));
+        commands
+            .spawn_scene(bsn! { #BlackIce Mesh3d(ice) })
+            .insert((
+                MeshMaterial3d(material),
+                RenderLayers::layer(1),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        let sky_material = self.skies.add(Sky {
+            stars: texture("lake/sky.png", true),
+            aurora: texture("lake/aurora.png", false),
+        });
+        let sky = self.meshes.add(
+            Mesh::from(Cuboid::from_length(600.))
+                .with_inverted_winding()
+                .unwrap(),
+        );
+        commands.spawn((
+            Mesh3d(sky),
+            MeshMaterial3d(sky_material),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        commands.insert_resource(ClearColor(Color::srgb_u8(61, 94, 138)));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb_u8(145, 182, 255),
+            brightness: 278.,
+            ..default()
+        });
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 3080.,
+                color: Color::srgb_u8(157, 194, 255),
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(4., 6., -10.).looking_at(Vec3::ZERO, Vec3::Y),
+            CascadeShadowConfigBuilder {
+                num_cascades: 1,
+                maximum_distance: 24.,
+                ..default()
+            }
+            .build(),
+            ChildOf(root),
+        ));
+        loading
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webgl_tree_lods_switch_without_dither_or_gaps() {
+        let [near, far] = tree_ranges(true);
+        assert!(near.is_abrupt() && far.is_abrupt());
+        for distance in [0., 16.99, 17., 17.01, 80.] {
+            assert_eq!(near.is_visible_at_all(distance), distance < 17.);
+            assert_eq!(far.is_visible_at_all(distance), distance >= 17.);
+        }
+    }
+
+    #[test]
+    fn tree_lods_crossfade_only_in_main_view() {
+        let mut app = App::new();
+        app.add_systems(Update, configure_scenery);
+        let [near, far, reflected, background] = [
+            Scenery::NearTree,
+            Scenery::FarTree,
+            Scenery::ReflectedTree,
+            Scenery::Background,
+        ]
+        .map(|kind| {
+            let root = app.world_mut().spawn(kind).id();
+            let node = app.world_mut().spawn(ChildOf(root)).id();
+            app.world_mut()
+                .spawn((Mesh3d::default(), ChildOf(node)))
+                .id()
+        });
+        app.update();
+        let world = app.world();
+        let visible = |entity: Entity, camera: RenderLayers, distance| {
+            let mesh = world.entity(entity);
+            let layers = mesh.get::<RenderLayers>().cloned().unwrap_or_default();
+            layers.intersects(&camera)
+                && mesh
+                    .get::<VisibilityRange>()
+                    .is_none_or(|range| range.is_visible_at_all(distance))
+        };
+        for (distance, high, low) in [
+            (10., true, false),
+            (17., !cfg!(target_arch = "wasm32"), true),
+            (40., false, true),
+        ] {
+            assert_eq!(visible(near, view_layers(), distance), high);
+            assert_eq!(visible(far, view_layers(), distance), low);
+            assert!(!visible(reflected, view_layers(), distance));
+            assert!(!visible(near, reflection_layers(), distance));
+            assert!(!visible(far, reflection_layers(), distance));
+            assert!(visible(reflected, reflection_layers(), distance));
+            assert!(visible(background, view_layers(), distance));
+            assert!(visible(background, reflection_layers(), distance));
+        }
+        for id in [near, far, reflected, background] {
+            assert!(world.entity(id).contains::<NotShadowCaster>());
+        }
+    }
+}

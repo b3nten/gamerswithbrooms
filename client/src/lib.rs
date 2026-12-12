@@ -1,0 +1,306 @@
+use bevy::{
+    core_pipeline::tonemapping::Tonemapping, prelude::*, render::render_resource::TextureFormat,
+};
+use wasm_bindgen::prelude::*;
+
+mod input;
+mod lake;
+mod network;
+#[path = "../../physics.rs"]
+mod physics;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod preview;
+mod ui;
+pub use network::*;
+
+#[derive(Resource)]
+pub struct Frame(pub [f32; FRAME_SIZE]);
+
+#[derive(Resource)]
+struct Models {
+    handles: Vec<UntypedHandle>,
+    loaded: bool,
+}
+
+#[derive(Component)]
+struct Piece(usize);
+
+#[derive(Component)]
+struct MainView;
+
+#[derive(Component)]
+struct BroomShadow;
+
+#[derive(Default)]
+struct Finishes {
+    handles: [Option<Handle<StandardMaterial>>; 2],
+    lacquer: Option<Handle<StandardMaterial>>,
+}
+
+const TEAM_COLORS: [Color; 2] = [Color::srgb_u8(240, 24, 42), Color::srgb_u8(18, 95, 245)];
+const BROOM: usize = physics::ROCKS_PER_COLOR * 2;
+const FRAME_SIZE: usize = 4 + (BROOM + 1) * 4;
+
+#[wasm_bindgen(start)]
+pub fn run() {
+    App::new()
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    meta_check: bevy::asset::AssetMetaCheck::Never,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        canvas: Some("#rink".into()),
+                        fit_canvas_to_parent: true,
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        )
+        .add_plugins((ui::UiPlugin, input::InputPlugin, lake::LakePlugin))
+        .init_resource::<Session>()
+        .insert_resource(Frame([0.; FRAME_SIZE]))
+        .add_systems(Startup, camera)
+        .add_systems(PreUpdate, network::network)
+        .add_systems(Last, filter_textures)
+        .add_systems(
+            Update,
+            (
+                setup.run_if(not(resource_exists::<Models>)),
+                finish_equipment,
+                broom_shadow,
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            draw.run_if(resource_exists::<Models>)
+                .before(TransformSystems::Propagate),
+        )
+        .run();
+}
+
+fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    session: Res<Session>,
+    lake: lake::LakeAssets,
+) {
+    if session.state.is_none() {
+        return;
+    }
+    let mut handles = lake.spawn(&mut commands, &assets);
+    let [rock, broom] = ["rock.glb", "broom.glb"]
+        .map(|name| assets.load(GltfAssetLabel::Scene(0).from_asset(name)));
+    for index in 0..=BROOM {
+        let handle = if index == BROOM { &broom } else { &rock };
+        commands.spawn((
+            WorldAssetRoot(handle.clone()),
+            Piece(index),
+            Visibility::Hidden,
+        ));
+    }
+    handles.extend([rock.untyped(), broom.untyped()]);
+    commands.insert_resource(Models {
+        handles,
+        loaded: false,
+    });
+}
+
+fn perspective() -> Projection {
+    Projection::Perspective(PerspectiveProjection {
+        fov: 1.2,
+        near: 0.42,
+        ..default()
+    })
+}
+
+fn camera(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        MainView,
+        IsDefaultUiCamera,
+        lake::view_layers(),
+        lake::fog(),
+        Tonemapping::ReinhardLuminance,
+        Msaa::Sample4,
+        perspective(),
+    ));
+}
+
+fn filter_textures(
+    mut events: MessageReader<AssetEvent<Image>>,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for event in events.read() {
+        if let AssetEvent::Added { id } = event
+            && server
+                .get_path(*id)
+                .is_some_and(|path| matches!(path.get_extension(), Some("glb" | "png")))
+            && let Some(image) = images.get_mut_untracked(*id)
+        {
+            mipmaps(image);
+        }
+    }
+}
+
+fn mipmaps(image: &mut Image) {
+    let descriptor = &mut image.texture_descriptor;
+    if descriptor.mip_level_count != 1
+        || descriptor.size.depth_or_array_layers != 1
+        || !matches!(
+            descriptor.format,
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+        )
+    {
+        return;
+    }
+    let Some(data) = &mut image.data else { return };
+    let mut width = descriptor.size.width as usize;
+    let mut height = descriptor.size.height as usize;
+    let mut start = 0;
+    data.reserve(data.len() / 3);
+    while width > 1 || height > 1 {
+        let next = data.len();
+        let stride = width * 4;
+        let across = if width > 1 { 4 } else { 0 };
+        let down = if height > 1 { stride } else { 0 };
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        for row in 0..height {
+            for column in 0..width {
+                let pixel = start + 2 * row * stride + 8 * column;
+                for channel in pixel..pixel + 4 {
+                    let sum = u16::from(data[channel])
+                        + u16::from(data[channel + across])
+                        + u16::from(data[channel + down])
+                        + u16::from(data[channel + across + down]);
+                    data.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        start = next;
+        descriptor.mip_level_count += 1;
+    }
+    image
+        .sampler
+        .get_or_init_descriptor()
+        .set_anisotropic_filter(4);
+}
+
+fn finish_equipment(
+    mut commands: Commands,
+    session: Res<Session>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: Query<
+        (
+            Entity,
+            &bevy::gltf::GltfMaterialName,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        Added<bevy::gltf::GltfMaterialName>,
+    >,
+    parents: Query<&ChildOf>,
+    pieces: Query<&Piece>,
+    mut finishes: Local<Finishes>,
+) {
+    for (entity, name, mut material) in &mut meshes {
+        if !matches!(name.0.as_str(), "Handle" | "Lacquer" | "Contact") {
+            continue;
+        }
+        let Some(piece) = parents
+            .iter_ancestors(entity)
+            .find_map(|ancestor| pieces.get(ancestor).ok())
+        else {
+            continue;
+        };
+        if piece.0 == BROOM {
+            if name.0 == "Contact" {
+                commands
+                    .entity(entity)
+                    .insert((BroomShadow, Visibility::Hidden));
+            } else if name.0 == "Lacquer" {
+                finishes.lacquer = Some(material.0.clone());
+            }
+        } else if name.0 == "Handle" {
+            let team = piece.0 / physics::ROCKS_PER_COLOR;
+            let tinted = finishes.handles[team].get_or_insert_with(|| {
+                let mut finish = materials.get(&material.0).cloned().unwrap_or_default();
+                finish.base_color = TEAM_COLORS[team];
+                materials.add(finish)
+            });
+            material.0 = tinted.clone();
+        }
+    }
+    if let (Some(handle), Some(state)) = (&finishes.lacquer, &session.state)
+        && let Some(mut finish) = materials.get_mut(handle)
+        && finish.base_color != TEAM_COLORS[state.game.turn]
+    {
+        finish.base_color = TEAM_COLORS[state.game.turn];
+    }
+}
+
+fn broom_shadow(session: Res<Session>, mut shadow: Query<&mut Visibility, With<BroomShadow>>) {
+    let visible = session
+        .state
+        .as_ref()
+        .is_some_and(|state| state.game.moving);
+    for mut visibility in &mut shadow {
+        visibility.set_if_neq(if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn stand_broom(transform: &mut Transform) {
+    transform.rotation = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+        * Quat::from_rotation_z(84_f32.to_radians());
+    let tip = Vec3::new(-0.135, 0.008, 0.);
+    transform.translation -= transform.rotation * (transform.scale * tip);
+}
+
+fn draw(
+    mut models: ResMut<Models>,
+    mut session: ResMut<Session>,
+    frame: Res<Frame>,
+    assets: Res<AssetServer>,
+    mut camera: Single<&mut Transform, With<MainView>>,
+    mut pieces: Query<(&Piece, &mut Transform, &mut Visibility), Without<MainView>>,
+) {
+    if !models.loaded
+        && models
+            .handles
+            .iter()
+            .all(|handle| assets.is_loaded_with_dependencies(handle.id()))
+    {
+        models.loaded = true;
+        session.loaded = true;
+        send(serde_json::json!({"type":"ready"}));
+    }
+    let frame = frame.0;
+    camera.translation = Vec3::from_slice(&frame);
+    camera.rotation = Quat::from_rotation_x(-frame[3]);
+    let sweeping = session
+        .state
+        .as_ref()
+        .is_some_and(|state| state.game.moving);
+    for (piece, mut transform, mut visibility) in &mut pieces {
+        let offset = 4 + piece.0 * 4;
+        let scale = frame[offset + 3];
+        if scale == 0. {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
+        *visibility = Visibility::Inherited;
+        transform.translation = Vec3::new(frame[offset], 0.001, -frame[offset + 1]);
+        transform.rotation = Quat::from_rotation_y(-frame[offset + 2]);
+        transform.scale = Vec3::splat(scale);
+        if piece.0 == BROOM && !sweeping {
+            stand_broom(&mut transform);
+        }
+    }
+}

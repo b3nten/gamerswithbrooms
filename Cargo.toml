@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["server", "client"]
+default-members = ["server"]
+
+[profile.release]
+opt-level = "s"
+strip = "debuginfo"
+
+[profile.release.package.server]
+opt-level = 3
