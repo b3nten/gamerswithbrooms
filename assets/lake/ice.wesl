@@ -10,6 +10,8 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> mars: vec4<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var irradiance: texture_2d<f32>;
+
 fn band(distance: f32, radius: f32) -> f32 {
     let feather = max(fwidth(distance) * 0.52, 0.0018);
     return (1. - smoothstep(radius - feather, radius + feather, abs(distance))) * min(1., radius / feather);
@@ -84,18 +86,28 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel = select(0.105 + 0.72 * pow(1. - clamp(dot(normal, eye), 0., 1.), 2.45), 0., ortho);
     let glaze_weight = 1. - 0.78 * house;
     var ambient = mix(surface + crystal * glaze_weight, mirror, fresnel * glaze_weight);
-    if mars.x > 0.5 {
+    if mars.w > 0.5 {
         // Silica streaks beneath the rind and bright brine in the pressure cracks.
+        // The baked field spans the banks in world space. Keep paint legible in shadow.
+        let field = textureSample(irradiance, tile_sampler, point / vec2(12., 56.) + 0.5).rgb;
+        let bank = smoothstep(0.01, 0.7, field.g);
+        let sunlit = field.r;
         let shore = max(abs(point.x) - lines.x, abs(point.y) - 22.85);
-        let silt = smoothstep(0.08, 1.63, shore + 1.33 * (grading - 0.5) + 0.18 * veins.g);
+        let silt = smoothstep(0.18, 1.98, shore * 0.57 + bank * 1.38 + 1.33 * (grading - 0.5) + 0.18 * veins.g);
         let oxide = mix(vec3(0.18, 0.046, 0.024), vec3(0.78, 0.27, 0.092), depth.r);
         let brine = vec3(0.015, 0.59, 0.74) * (0.065 + faults * 1.9 + grading * grading * 0.29);
         let salt = vec3(0.67, 0.92, 1.) * (0.16 + flecks * 0.36) * (1. - abs(2. * silt - 1.));
         let bed = mix(surface + glaze_weight * (crystal + brine), oxide, silt * 0.84) + salt;
-        let sun = normalize(vec3(-0.68, 0.211, -1.));
+        let sun = mars.xyz;
         let spec = clamp(dot(reflected, sun), 0., 1.);
         let sparkle = vec3(1., 0.62, 0.31) * (1.46 * pow(spec, 690.) + 0.15 * pow(spec, 42.));
-        let gloss = mix(bed, mirror, fresnel * glaze_weight * (1. - 0.57 * silt)) + sparkle * glaze_weight;
+        let shade = mix(vec3(0.56, 0.76, 0.93), vec3(1.38, 1.09, 0.94), sunlit);
+        let tint = mix(vec3(1.), shade, glaze_weight);
+        let rime = vec3(0.56, 0.81, 0.89) * bank * (0.12 + faults + flecks * 0.52);
+        let base = (bed + rime) * tint * (1. - bank * 0.51);
+        let polish = fresnel * glaze_weight * (1. - 0.69 * silt);
+        let beacon = vec3(0.07, 0.6, 1.) * field.b * (0.32 + faults);
+        let gloss = mix(base, mirror, polish) + sparkle * glaze_weight * sunlit + beacon;
         let dust = (1. - exp(-0.005 * length(delta))) * (1. - house * 0.81);
         return vec4(mix(gloss, vec3(0.84, 0.38, 0.21), dust), 1.);
     }

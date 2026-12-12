@@ -52,7 +52,9 @@ Choose **Lake** (the default) or **Mars** under **Create** or **Practice**. The 
 
 ![Mars delivery view with the rover, flag and Earth reflected in the ice](previews/mars.jpg)
 
-A frozen channel cuts through a crater settlement. The ice shader blends mineral deposits and salt into the banks, with blue fissures below the playing surface. The sky shader draws drifting dust and a stylized, enlarged Earth. The terrain, outpost and rovers are bundled with the game. Rebuild the Mars assets with `blender --background --python tools/mars.py` using Blender 5.3.
+A frozen channel winds through a [crater settlement](previews/mars-valley.jpg). The observatory glass reflects the sky, dust drifts along the banks and light from the beacons spills across the ice.
+
+Rebuild the terrain, rovers, habitats and lighting textures with `blender --background --python tools/mars.py` using Blender 5.3. The generator traces sunlight and bank occlusion into `irradiance.png`. If the sun moves, update the direction in both `bake_ice` and `MARS_SUN` and rebuild the assets. The Rust client embeds the ice, sky and dust shaders in the versioned game download.
 
 ### Moonrise lake
 

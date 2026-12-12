@@ -23,6 +23,8 @@ pub struct LakePlugin;
 const ICE_SHADER: Handle<Shader> = uuid_handle!("a262e61a-dd50-4e70-aa58-9ce1404f94f7");
 const SKY_SHADER: Handle<Shader> = uuid_handle!("922f2a54-302b-4479-8204-b1a1a2233c64");
 
+const DRIFT_SHADER: Handle<Shader> = uuid_handle!("c5e4d0f4-3698-442c-a4ff-f2d88b6751dd");
+
 impl Plugin for LakePlugin {
     fn build(&self, app: &mut App) {
         // Keep map uniforms and shaders in the same versioned WASM download.
@@ -40,7 +42,17 @@ impl Plugin for LakePlugin {
                 Shader::from_wesl(include_str!("../../assets/lake/sky.wesl"), "lake/sky.wesl"),
             )
             .unwrap();
+        shaders
+            .insert(
+                DRIFT_SHADER.id(),
+                Shader::from_wesl(
+                    include_str!("../../assets/mars/drift.wesl"),
+                    "mars/drift.wesl",
+                ),
+            )
+            .unwrap();
         app.add_plugins((
+            MaterialPlugin::<Drift>::default(),
             MaterialPlugin::<Lake>::default(),
             MaterialPlugin::<Sky>::default(),
             MaterialPlugin::<Flurries>::default(),
@@ -48,7 +60,14 @@ impl Plugin for LakePlugin {
             MaterialPlugin::<Glow>::default(),
         ))
         .insert_resource(DirectionalLightShadowMap { size: 1024 })
-        .add_systems(Update, (firelight, configure_scenery))
+        .add_systems(
+            Update,
+            (
+                firelight,
+                configure_scenery,
+                glaze_domes.run_if(resource_exists::<DomeGlass>),
+            ),
+        )
         .add_systems(
             PostUpdate,
             mirror
@@ -74,6 +93,8 @@ struct Lake {
     lights: [Vec4; 7],
     #[uniform(7)]
     mars: Vec4,
+    #[texture(8)]
+    irradiance: Handle<Image>,
 }
 
 impl Material for Lake {
@@ -96,6 +117,42 @@ struct Sky {
 impl Material for Sky {
     fn fragment_shader() -> ShaderRef {
         SKY_SHADER.into()
+    }
+}
+
+#[derive(Resource)]
+struct DomeGlass(Handle<Sky>);
+
+fn glaze_domes(
+    mut commands: Commands,
+    glass: Res<DomeGlass>,
+    parts: Query<(Entity, &bevy::gltf::GltfMaterialName), Added<bevy::gltf::GltfMaterialName>>,
+) {
+    for (entity, name) in &parts {
+        if name.0 == "Observatory glass" {
+            commands
+                .entity(entity)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(glass.0.clone()));
+        }
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Drift {
+    #[texture(0)]
+    #[sampler(1)]
+    dust: Handle<Image>,
+    #[uniform(2)]
+    sun: Vec4,
+}
+
+impl Material for Drift {
+    fn fragment_shader() -> ShaderRef {
+        DRIFT_SHADER.into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
     }
 }
 
@@ -212,12 +269,16 @@ pub fn view_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
 }
 
+// One direction for the sun disc, the shadow map and the highlight on the ice.
+const MARS_SUN: Vec3 = Vec3::new(-0.79, 0.35, -1.);
+
 pub fn fog(map: Map) -> DistanceFog {
     if map == Map::Mars {
         return DistanceFog {
-            color: Color::srgb_u8(255, 155, 108),
-            falloff: FogFalloff::ExponentialSquared { density: 0.0095 },
-            ..default()
+            color: Color::srgb_u8(213, 122, 105),
+            directional_light_color: Color::srgba(1., 0.78, 0.55, 0.15),
+            directional_light_exponent: 15.,
+            falloff: FogFalloff::ExponentialSquared { density: 0.008 },
         };
     }
     DistanceFog {
@@ -276,6 +337,7 @@ pub struct LakeAssets<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     water: ResMut<'w, Assets<Lake>>,
     skies: ResMut<'w, Assets<Sky>>,
+    drift: ResMut<'w, Assets<Drift>>,
     flurries: ResMut<'w, Assets<Flurries>>,
     glow: ResMut<'w, Assets<Glow>>,
     fire: ResMut<'w, Assets<Campfire>>,
@@ -631,6 +693,103 @@ impl LakeAssets<'_, '_> {
         (root, lights)
     }
 
+    fn ares_basin(
+        &mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        loading: &mut Vec<UntypedHandle>,
+    ) -> Entity {
+        let terrain: Handle<WorldAsset> =
+            assets.load(GltfAssetLabel::Scene(0).from_asset("mars/ares-basin.glb"));
+        loading.push(terrain.clone().untyped());
+        let root = commands
+            .spawn((
+                Name::new("Ares Basin"),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        commands.spawn((WorldAssetRoot(terrain), ChildOf(root)));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb_u8(175, 200, 255),
+            brightness: 480.,
+            ..default()
+        });
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 16500.,
+                color: Color::srgb_u8(255, 194, 139),
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_translation(MARS_SUN).looking_at(Vec3::ZERO, Vec3::Y),
+            CascadeShadowConfigBuilder {
+                num_cascades: 1,
+                maximum_distance: 31.,
+                ..default()
+            }
+            .build(),
+            ChildOf(root),
+        ));
+        // Cool light reflected by the ice onto the two vehicles.
+        for (x, z) in [(-3., 14.), (3., -16.)] {
+            commands.spawn((
+                PointLight {
+                    intensity: 134_000.,
+                    range: 10.,
+                    radius: 1.8,
+                    color: Color::srgb_u8(168, 219, 255),
+                    ..default()
+                },
+                Transform::from_xyz(x, 4.6, z),
+                ChildOf(root),
+            ));
+        }
+        // Pools of light just outside each airlock.
+        for (x, z) in [(11., 0.), (11.8, -10.4), (-11.55, -7.), (-6.7, -23.2)] {
+            commands.spawn((
+                PointLight {
+                    intensity: 32_000.,
+                    range: 5.,
+                    radius: 0.48,
+                    color: Color::srgb_u8(255, 169, 87),
+                    ..default()
+                },
+                Transform::from_xyz(x, 3.6, z),
+                ChildOf(root),
+            ));
+        }
+        let halo = self.meshes.add(Rectangle::new(1.48, 1.48));
+        let cyan = self.glow.add(Glow {
+            source: Vec4::new(0.21, 0.76, 1., 0.),
+        });
+        for x in [-4.4, 4.4] {
+            for z in [-19., -12., -4., 4., 15., 19.] {
+                let at = Vec3::new(x, 0.8, z);
+                commands.spawn((
+                    PointLight {
+                        intensity: 2600.,
+                        range: 2.35,
+                        radius: 0.19,
+                        color: Color::srgb_u8(111, 208, 255),
+                        ..default()
+                    },
+                    Transform::from_translation(at),
+                    ChildOf(root),
+                ));
+                commands.spawn((
+                    Halo,
+                    Mesh3d(halo.clone()),
+                    MeshMaterial3d(cyan.clone()),
+                    Transform::from_translation(at),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+        }
+        root
+    }
+
     pub fn spawn(
         mut self,
         commands: &mut Commands,
@@ -640,61 +799,16 @@ impl LakeAssets<'_, '_> {
         let mut loading = Vec::new();
         let (root, lights) = match map {
             Map::Lake => self.moonrise(commands, assets, &mut loading),
-            Map::Mars => {
-                let terrain: Handle<WorldAsset> =
-                    assets.load(GltfAssetLabel::Scene(0).from_asset("mars/ares.glb"));
-                loading.push(terrain.clone().untyped());
-                let root = commands
-                    .spawn((
-                        Name::new("Ares Basin"),
-                        Transform::default(),
-                        Visibility::default(),
-                    ))
-                    .id();
-                commands.spawn((WorldAssetRoot(terrain), ChildOf(root)));
-                commands.insert_resource(GlobalAmbientLight {
-                    color: Color::srgb_u8(255, 202, 183),
-                    brightness: 620.,
-                    ..default()
-                });
-                commands.spawn((
-                    DirectionalLight {
-                        illuminance: 11200.,
-                        color: Color::srgb_u8(255, 210, 164),
-                        shadow_maps_enabled: true,
-                        ..default()
-                    },
-                    Transform::from_xyz(-0.68, 0.211, -1.).looking_at(Vec3::ZERO, Vec3::Y),
-                    CascadeShadowConfigBuilder {
-                        num_cascades: 1,
-                        maximum_distance: 35.,
-                        ..default()
-                    }
-                    .build(),
-                    ChildOf(root),
-                ));
-                // WebGL allows one directional light. Use broad local fill near the equipment.
-                for z in [17., -10.] {
-                    commands.spawn((
-                        PointLight {
-                            intensity: 260_000.,
-                            range: 25.,
-                            radius: 3.,
-                            color: Color::srgb_u8(216, 231, 255),
-                            ..default()
-                        },
-                        Transform::from_xyz(0., 5., z),
-                        ChildOf(root),
-                    ));
-                }
-                (root, [Vec4::ZERO; 7])
-            }
+            Map::Mars => (
+                self.ares_basin(commands, assets, &mut loading),
+                [Vec4::ZERO; 7],
+            ),
         };
         let atmosphere = fog(map);
         for mut camera in &mut self.camera {
             *camera = fog(map);
         }
-        let mars = Vec4::splat(f32::from(map == Map::Mars));
+        let mars = MARS_SUN.normalize().extend(f32::from(map == Map::Mars));
         let compact = crate::compact_rendering();
         let reflection = self.images.add(Image::new_target_texture(
             if compact { 384 } else { 768 },
@@ -730,8 +844,14 @@ impl LakeAssets<'_, '_> {
             loading.push(handle.clone().untyped());
             handle
         };
+        let inclusions = texture("lake/inclusions.png", false);
         let material = self.water.add(Lake {
-            inclusions: texture("lake/inclusions.png", false),
+            irradiance: if map == Map::Mars {
+                texture("mars/irradiance.png", false)
+            } else {
+                inclusions.clone()
+            },
+            inclusions,
             glaze: texture("lake/glaze.png", false),
             reflection,
             lines: Vec4::new(physics::SIDE, physics::TEE, physics::HOUSE, physics::HOG),
@@ -747,7 +867,7 @@ impl LakeAssets<'_, '_> {
                 NotShadowCaster,
                 ChildOf(root),
             ));
-        let sky_material = self.skies.add(Sky {
+        let sky_settings = Sky {
             stars: if map == Map::Mars {
                 texture("mars/dust.png", false)
             } else {
@@ -759,7 +879,30 @@ impl LakeAssets<'_, '_> {
                 texture("lake/aurora.png", false)
             },
             mars,
-        });
+        };
+        if map == Map::Mars {
+            let mut glass = sky_settings.clone();
+            glass.mars.w = 2.;
+            commands.insert_resource(DomeGlass(self.skies.add(glass)));
+            let plume = self.meshes.add(Rectangle::new(13., 2.2));
+            let dust = self.drift.add(Drift {
+                dust: sky_settings.stars.clone(),
+                sun: mars,
+            });
+            for side in [-1., 1.] {
+                for z in [-17., -6., 6., 17.] {
+                    let center = Vec3::new(5.4 * side, 0.99, z);
+                    commands.spawn((
+                        Mesh3d(plume.clone()),
+                        MeshMaterial3d(dust.clone()),
+                        Transform::from_translation(center).looking_to(Vec3::X * -side, Vec3::Y),
+                        NotShadowCaster,
+                        ChildOf(root),
+                    ));
+                }
+            }
+        }
+        let sky_material = self.skies.add(sky_settings);
         let sky = self.meshes.add(
             Mesh::from(Cuboid::from_length(600.))
                 .with_inverted_winding()

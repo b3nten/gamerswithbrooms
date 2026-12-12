@@ -26,7 +26,7 @@ def smooth(x):
 
 
 def image(name, rgb):
-    pic = bpy.data.images.new(name, len(rgb), len(rgb))
+    pic = bpy.data.images.new(name, rgb.shape[1], rgb.shape[0])
     pic.colorspace_settings.name = 'Non-Color'
     pic.pixels.foreach_set(np.dstack((rgb, np.ones(rgb.shape[:2]))).astype('f').ravel())
     pic.pack()
@@ -76,9 +76,27 @@ verts, faces, colors = [], [], []
 pose = Matrix.Identity(4)
 
 
-def batch(name, rough=.58, metal=.0, glow=0, terrain=False):
+def canyon_texture():
+    # Narrow sedimentary beds cut by wider faults. All fields wrap at the tile boundary.
+    y,x = np.indices((512,512))/512
+    warp = .025*noise(x,y,1/4,4) + .007*noise(x,y,1/16,16)
+    v = y + warp
+    fractures = noise(x+warp*.4,y*.25,1/32,8)
+    beds = noise(x*.125,v,1/64,8)
+    ash = noise(x,v,1/128,128)
+    broken = np.exp(-abs(fractures+.21*ash)*9)
+    relief = beds*.63 + ash*.24 - broken*.65 + noise(x,v,1/16,16)*.54
+    ledges = np.roll(relief,-2,axis=0) - np.roll(relief,2,axis=0)
+    tone = np.clip(.775 + .21*relief + .34*ledges, .15, 1)
+    return np.stack((tone,tone*(.94+.11*beds),tone*(.91+.15*beds)),axis=-1)
+
+
+def batch(name, rough=.58, metal=.0, glow=0, terrain=False, stone=False, cliff=False):
     mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(verts, [], faces, shade_flat=not terrain)
+    mesh.from_pydata(verts, [], faces, shade_flat=not (terrain or stone))
+    if stone:
+        # Share normals on weathered slopes, keeping the fracture edges sharp.
+        mesh.set_sharp_from_angle(angle=1.13)
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
@@ -91,17 +109,25 @@ def batch(name, rough=.58, metal=.0, glow=0, terrain=False):
     shader.inputs['Roughness'].default_value = rough
     shader.inputs['Metallic'].default_value = metal
     if glow:
-        shader.inputs['Emission Color'].default_value = (.21,.79,1,1)
+        shader.inputs['Emission Color'].default_value = ((1,.39,.091,1) if name == "Cabin lights" else (.21,.79,1,1))
         shader.inputs['Emission Strength'].default_value = glow
-    if terrain:
+    if terrain or stone:
         y,x = np.indices((512,512))/512
         ripple = noise(x,y,1/8,8)*.035
         grain = sum(noise(x,y+ripple,1/k,k) for k in (8,16,32,64,128,256))
-        dust = np.clip(.83+.085*grain+.06*np.sin((y+ripple)*tau*33)+rng.normal(0,.07,x.shape),0,1)
+        dust = np.clip(.83+.085*grain+.06*np.sin((y+ripple)*tau*33)+(np.random.default_rng(93) if cliff else rng).normal(0,.07,x.shape),0,1)
+        if stone:
+            seam = noise(x,y+ripple,1/32,32)
+            dust = np.clip(dust + .13*grain - .34*np.exp(-abs(seam)*12), .14, 1)
         tex = graph.nodes.new('ShaderNodeTexImage')
-        tex.image = image('Wind etching', np.stack([dust]*3,axis=-1))
+        tex.image = image('Canyon beds', canyon_texture()) if cliff else image('Wind etching', np.stack([dust]*3,axis=-1))
         graph.links.new(tex.outputs[0],shader.inputs['Base Color'])
         uv = np.array(verts) @ np.array([[.26,.03],[-.03,.26],[.08,.32]])
+        if cliff:
+            # Follow the elevation of the escarpment, with slight geological tilt.
+            uv = np.array(verts) @ np.array([[.075,.004],[.052,-.003],[.005,.084]])
+        if stone:
+            uv *= 2.6
         layer = mesh.uv_layers.new(name='Sand')
         idx = np.empty(len(mesh.loops),dtype='i')
         mesh.loops.foreach_get('vertex_index',idx)
@@ -136,7 +162,7 @@ def pipe(a,b,r,color,n=12,end=None):
 
 # Denser grid at the ice lip. Terraces break up the eroded crater wall.
 def axis(extent):
-    positive = np.r_[np.arange(0,extent,.18),np.arange(extent,34,.65),np.arange(34,124,1.6)]
+    positive = np.r_[np.arange(0,extent,.18),np.arange(extent,34,.65),np.arange(34,75,1.08),np.arange(75,124,2.4)]
     return np.r_[-positive[:0:-1],positive]
 
 
@@ -150,37 +176,84 @@ warp = noise(x,y,8)*2.4
 cliff = smooth((noise(x+warp,y,16)+.22)*2.7)
 wall = smooth((r-32)/26)*(9+11*cliff+6*noise(x,y,21)+3*noise(x,y,5)+1.3*noise(x,y,1.8))
 wall *= 1-.75*np.exp(-((x-.115*y)/13)**2)-.61*np.exp(-((x+.78*y)/16)**2)
-h += wall+.37*np.sin(wall*2.2)
+# Wind-cut gullies and differential erosion at resistant layers of sandstone.
+fold = noise(x,y,12)*1.3 + noise(x,y,3)*.45
+flutes = abs(noise(x+fold, y*.55, 2.9))**.65
+wall += smooth((r-34)/12)*(3.15*flutes - 1.57 + .81*noise(x,y,1.1))
+h += wall+.48*np.sin(wall*2.2) + .29*np.sin(wall*4.6)
 h = np.where(d < -1.10,-.45,h)
 shade = .83+.14*noise(x,y,1.4)+.21*noise(x,y,6)+.13*np.sin(h*5+warp)
 shade *= 1 + .2*np.sin(wall*3.6 + warp*.6) + .11*noise(x,y,2.5)
 shade *= .48+.52*smooth((edge+.14)*2.8)
+strata = h + .44*fold
+beds = .78 + .24*np.sin(strata*1.5) + .17*np.sin(strata*3.7)
+shade *= 1 + smooth((r-30)/14)*(beds - .5*flutes + .16)
 rgb = shade[:,:,None]*[.62,.159,.058]
 rgb += smooth((.37-abs(edge+.09))*4)[:,:,None]*[.28,.24,.19]
-verts.extend(np.stack((x,y,h),axis=-1).reshape(-1,3).tolist())
-colors.extend(rgb.reshape(-1,3).tolist())
+positions = np.stack((x,y,h),axis=-1).reshape(-1,3)
 ids = np.arange(x.size).reshape(x.shape)
 quads = np.stack((ids[:-1,:-1],ids[:-1,1:],ids[1:,1:],ids[1:,:-1]),axis=-1)
 # Leave the underside open to the reflection camera.
-faces.extend(quads[h.ravel()[quads].max(axis=2)>0].tolist())
-batch('Ochre escarpment',.94,terrain=True)
+land = quads[h.ravel()[quads].max(axis=2)>0]
+high = r.ravel()[land].min(axis=1)>33
+for far, name in [(False, 'Basin floor'), (True, 'Ochre escarpment')]:
+    used, index = np.unique(land[high == far], return_inverse=True)
+    verts.extend(positions[used].tolist())
+    colors.extend(rgb.reshape(-1,3)[used].tolist())
+    faces.extend(index.reshape(-1,4).tolist())
+    batch(name,.94,terrain=True,cliff=far)
 
-for i in range(1850):
-    a = rng.choice([-1,1])*rng.uniform(3.5,24)
+
+def ground_height(a, b):
+    # Interpolate the terrain grid so even small pebbles sit on the slope.
+    j, i = np.searchsorted(x[0], a)-1, np.searchsorted(y[:,0], b)-1
+    u = (a-x[i,j]) / (x[i,j+1]-x[i,j])
+    v = (b-y[i,j]) / (y[i+1,j]-y[i,j])
+    return (1-v)*((1-u)*h[i,j]+u*h[i,j+1]) + v*((1-u)*h[i+1,j]+u*h[i+1,j+1])
+
+
+def boulder(a, b, z, size, tint):
+    # Broken strata with a tilted fracture plane and a chipped shoulder.
+    large = size > .26
+    n = 9 if large else 5
+    rings = [(-.63,.88),(.12,1),(.36,.86),(.42,.93),(.68,.66)] if large else [(-.55,1),(.4,.71)]
+    tilt, yaw = rng.uniform(-.29,.29), rng.uniform(0,tau)
+    stretch = rng.uniform(.54,1.1)
+    height = rng.uniform(.52,1.15)
+    radii = rng.uniform(.74,1.2,n)
+    angles = np.arange(n)*tau/n + yaw + rng.uniform(-.15,.15,n)
+    points, tris, pigment = [], [], []
+    for k,(level,radius) in enumerate(rings):
+        for j,t in enumerate(angles):
+            x = radius*radii[j]*cos(t)+rng.uniform(-.06,.06)
+            y = radius*radii[j]*sin(t)*stretch
+            dz = level*height + x*tilt + rng.uniform(-.045,.045)
+            points.append((a+size*x,b+size*y,z+size*dz))
+            pigment.append(tint * [.48,.92,.56,1.22,1.13][k] * rng.uniform(.83,1.16))
+            if k:
+                u,v = (k-1)*n+j,(k-1)*n+(j+1)%n
+                tris.extend([(u,v,v+n),(u,v+n,u+n)])
+    cap = len(points)
+    points.append((a+.09*size,b-.1*size,z+size*height*.81))
+    pigment.append(tint*[1.31,1.55,1.62])
+    tris.extend((cap-n+j,cap-n+(j+1)%n,cap) for j in range(n))
+    geom(points,tris,tint)
+    colors[-len(points):] = pigment
+
+
+for i in range(2950):
+    a = rng.choice([-1,1])*rng.uniform(3.5,24 if i < 1700 else 8)
     b = rng.uniform(-32,32)
-    z = h[np.argmin(abs(y[:,0]-b)),np.argmin(abs(x[0]-a))]
+    z = ground_height(a,b)
     if z < .03: continue
-    size = rng.uniform(.045,.95)**3 * min(1.8,(abs(a)-3)*.21)
+    size = rng.uniform(.045,.95)**3 * min(1.64,(abs(a)-3)*.21) if i < 1700 else rng.uniform(.03,.13)
     if size < .023: continue
-    tint = rng.uniform(.08,.48)*np.array([1,.27,.13])
-    points = [(a+size*cos(t)*rng.uniform(.68,1.16),b+size*sin(t)*.7,z+size*k*rng.uniform(.45,1))
-              for k in (-.85,.62) for t in np.arange(6)*tau/6]
-    points.append((a+.16*size,b+.14*size,z+size*.82))
-    geom(points,[(j,(j+1)%6,(j+1)%6+6,j+6) for j in range(6)]+
-         [(6+j,6+(j+1)%6,12) for j in range(6)],tint)
-    for j in range(1,14):
-        colors[-j] = tint * (.41 if j>7 else rng.uniform(.88,1.48))
-batch('Basalt scree',.95)
+    # Leave the vehicle bays and stair landings clear of large blocks.
+    if min(np.hypot(a+6.17,b+11), np.hypot(a-5.84,b-19)) < 2.7:
+        size *= .22
+    tint = rng.uniform(.18,.58)*np.array([1,.33,.17])
+    boulder(a,b,z,size,tint)
+batch('Basalt scree',.95,stone=True)
 
 ivory = (.85,.815,.73)
 steel = (.24,.27,.3)
@@ -224,6 +297,19 @@ def rover():
         lamp((side*.62,-1.245,1.1),(.21,.04,.095))
     for i in range(10):
         box((0,1.3+i*.052,1.05),(.86,.027,.62),steel)
+    # Copper bus bars, instrument covers and braided umbilicals.
+    for side in [-1,1]:
+        for i in range(6):
+            box((side*.806,i*.35-.85,1.06),(.036,.30,.29),steel)
+            box((side*.835,i*.35-.85,1.06),(.025,.24,.21),gold if i%3 == 0 else ivory)
+        for i in range(12):
+            a = i*pi/6
+            pipe((side*.46+.17*cos(a),-1.263,.96+.17*sin(a)),
+                 (side*.46+.17*cos(a),-1.294,.96+.17*sin(a)),.019,steel,6)
+        for j in range(10):
+            def cable(t):
+                return (side*(.22+.51*t),-1.29-.1*sin(t*pi),1.21-.36*sin(t*pi))
+            pipe(cable(j/10),cable((j+1)/10),.019,amber,6)
     # Gold thermal blankets, heat exchangers and instrument cable runs.
     for i in range(11):
         box((-.07,i*.1+.14,1.39),(.76,.074,.15),steel if i%2 else gold)
@@ -241,6 +327,10 @@ def rover():
     for x in [-.57,-.09]:
         pipe((x,-.93,2.74),(x,-1.1,2.74),.164,black,20)
         pipe((x,-1.1,2.74),(x,-1.12,2.74),.114,glass,20)
+        pipe((x,-1.12,2.74),(x,-1.139,2.74),.073,black,20)
+        lamp((x-.035,-1.141,2.78),(.028,.01,.016))
+    for z in (2.05,2.18):
+        pipe((-.33,-.71,z),(-.33,-.71,z+.042),.122,amber)
     pipe((.4,.36,1.33),(.4,.36,1.87),.06,steel)
     pipe((.4,.36,1.87),(.57,.21,2.04),.16,ivory,24,.46)
     pipe((-.55,.87,1.34),(-.55,.87,2.55),.022,steel)
@@ -284,7 +374,32 @@ flag()
 batch('Stars and stripes',.83)
 
 
-def habitat(radius):
+windows = []
+panes = []
+
+
+def observatory(radius):
+    # Staggered triangular glazing with exposed metal ribs.
+    n = 16
+    rings = []
+    for j in range(5):
+        a = j*pi/10
+        ring = []
+        for i in range(n):
+            t = (i+.5*(j%2))*tau/n
+            ring.append((radius*cos(a)*cos(t),radius*cos(a)*sin(t),4.43+radius*.72*sin(a)))
+        rings.append(ring)
+    for j,(low,high) in enumerate(zip(rings,rings[1:])):
+        for i in range(n):
+            a,b = low[i],low[(i+1)%n]
+            c,d = high[(i+j%2)%n],high[(i+j%2-1)%n]
+            panes.append((pose, [a,b,c,d]))
+            for end in (b,c,d):
+                pipe(a,end,.041,ivory,6)
+    pipe((0,0,4.42+radius*.68),(0,0,4.57+radius*.68),radius*.32,steel,24)
+
+
+def habitat(radius, roof):
     def drum(z,h,r,color,end=None):
         pipe((0,0,z),(0,0,z+h),radius*r,color,48,None if end is None else radius*end)
     drum(-.9,1.6,.88,steel)
@@ -307,13 +422,46 @@ def habitat(radius):
                     (.06,.54,.046),black,mid)
         if i%3==0:
             pipe((x*1.17,y*1.17,-1),(x,y,1.8),.15,ivory)
-        pipe((x,y,4.24),(x*.31,y*.31,5.32),.054,steel)
-    drum(4.18,1.16,1.03,ivory,.32)
-    drum(5.34,.27,.34,steel)
-    drum(5.61,.14,.31,amber)
-    for i in range(4):
-        x = (i-1.5)*.32
-        pipe((x,0,5.73),(x,0,6.4+i*.56),.029,black)
+        if i%5 != 1:
+            windows.append((pose, (1.014*radius*cos(mid),1.014*radius*sin(mid),2.41),
+                            (.035,radius*.193,.32 if i%4 else .49),mid))
+        if i%6 == 0:
+            pipe((x*1.08,y*1.08,1.23),(x*1.08,y*1.08,3.94),.21,steel)
+            for z in [1.3,2.1,3.02,3.85]:
+                pipe((x*1.08,y*1.08,z),(x*1.08,y*1.08,z+.096),.25,gold)
+        if roof == 'relay':
+            pipe((x,y,4.24),(x*.31,y*.31,5.32),.054,steel)
+    drum(4.18,.2,1.065,black)
+    drum(4.38,.08,1.04,ivory)
+    if roof == 'dome':
+        observatory(radius*.92)
+    elif roof == 'bridge':
+        drum(4.46,.66,.68,steel)
+        drum(5.12,.33,.76,ivory,.96)
+        drum(5.45,.96,.96,glass)
+        drum(6.41,.23,1.04,ivory,.93)
+        drum(6.64,.26,.82,amber,.63)
+        for i in range(16):
+            t = i*tau/16
+            x,y = .96*radius*cos(t),.96*radius*sin(t)
+            box((x,y,5.93),(.13,.11,1.13),steel,t)
+            lamp((x,y,6.44),(.17,.17,.12))
+        for i in [-1,1]:
+            x = i*radius*.58
+            pipe((x,0,6.7),(x,0,8.2+i*.4),.066,steel)
+            lamp((x,0,8.2+i*.4),(.16,.16,.15))
+    else:
+        drum(4.18,1.16,1.03,ivory,.32)
+        drum(5.34,.27,.34,steel)
+        drum(5.61,.14,.31,amber)
+        for i in range(4):
+            x = (i-1.5)*.32
+            pipe((x,0,5.73),(x,0,6.4+i*.56),.029,black)
+    # Projecting awning and side rails over the pressure door.
+    box((0,-radius-.95,3.28),(2.92,1.56,.19),steel)
+    for side in [-1,1]:
+        pipe((side*1.16,-radius-.72,2.18),(side*1.16,-radius-1.59,3.24),.077,amber)
+        lamp((side*1.09,-radius-.76,1.56),(.065,.065,1.77))
     box((0,-radius,1.6),(2.47,1.45,3.22),ivory)
     box((0,-radius-.74,1.52),(1.89,.12,2.8),black)
     box((0,-radius-.82,1.47),(1.55,.12,2.39),amber)
@@ -333,13 +481,19 @@ def habitat(radius):
         a = i*tau/12
         pipe((.417*cos(a),-radius-.88,1.91+.417*sin(a)),
              (.417*cos(a),-radius-.95,1.91+.417*sin(a)),.037,ivory,6)
-    box((0,-radius-.91,.87),(.97,.032,.16),ivory)
+    # Paired locking bars and black chevrons on the warning stripe.
+    for side in [-1,1]:
+        pipe((side*.54,-radius-.91,1.06),(side*.54,-radius-.91,2.43),.039,steel)
+    box((0,-radius-.91,.87),(.97,.032,.16),gold)
+    for i in range(5):
+        box(((i-2)*.18,-radius-.936,.87),(.087,.022,.16),black)
     lamp((0,-radius-.84,2.97),(1.56,.11,.092))
 
 
-for x,y,r,angle in [(15,4,4.2,-.77),(14,15,3.45,-.44),(-16,11,4.4,.86),(-9,27,3,.56)]:
+for x,y,r,angle,roof in [(15,4,4.2,-.77,'dome'),(14,15,3.45,-.44,'relay'),
+                         (-16,11,4.4,.86,'bridge'),(-9,27,3,.56,'dome')]:
     place(x,y,1.16,angle)
-    habitat(r)
+    habitat(r,roof)
 place(0,0,0)
 pipe((15,4,3.1),(14,15,3.1),1.47,ivory,20)
 for j in range(9):
@@ -360,7 +514,7 @@ for side in [-1,1]:
         lamp((0,0,.8),(.19,.19,.21))
         box((0,0,.93),(.23,.23,.064),steel)
 # Triangulated relay tower with a tracking dish.
-place(-9,8,.22)
+place(-9,12,.22)
 for j in range(3):
     a,b = j*tau/3,(j+1)*tau/3
     def corner(t,z):
@@ -375,8 +529,91 @@ pipe((.44,-.58,10.56),(.48,-.63,10.61),1.42,steel,32)
 pipe((.44,-.58,10.56),(1.02,-1.34,11.31),.06,ivory)
 lamp((1.02,-1.34,11.31),(.17,.17,.17))
 batch('Ares Station',.47,.17)
+for pose, points in panes:
+    geom(points, [(0,1,2),(0,2,3)], glass)
+batch('Observatory glass',.12,.8)
 for pose,center,size in lamps:
     box(center,size,ivory)
 batch('Cryo beacons',glow=3)
-bpy.ops.export_scene.gltf(filepath=str(root/'ares.glb'),export_format='GLB',
+for pose,center,size,angle in windows:
+    box(center,size,ivory,angle)
+batch('Cabin lights',glow=1.7)
+
+
+def bake_ice(scene):
+    """Record sun visibility, bank proximity and beacon spill over the 12 x 56 m ice."""
+    width, height = 256, 1024
+    field = np.zeros((height, width, 3))
+    # Blender +Y becomes -Z in Bevy. Keep this aligned with MARS_SUN.
+    sun = Vector((-.79, 1, .35)).normalized()
+    dirs = [Vector((cos(t), sin(t), .14)).normalized() for t in np.arange(8)*tau/8]
+    beams = [(sun + d*.021).normalized() for d in dirs[::2]]
+    for row in range(height):
+        y = ((row+.5)/height - .5)*56
+        beacon = min(abs(y-b) for b in (-19,-15,-4,4,12,19))
+        for col in range(width):
+            x = ((col+.5)/width - .5)*12
+            point = Vector((x,y,.012))
+            lit = sum(scene.ray_cast(point, d, 100)[3] is None for d in beams)/len(beams)
+            proximity = 0
+            if abs(x)>1.8 or abs(y)>22:
+                for d in dirs:
+                    distance = scene.ray_cast(point, d, 1.65)[3]
+                    if distance is not None:
+                        proximity += (1-distance/1.65)**2
+            spill = np.exp(-.92*((abs(x)-4.4)**2 + beacon**2))
+            field[row,col] = (lit, min(1, proximity*.34), spill)
+    for _ in range(3):
+        for axis in (0,1):
+            field = .5*field + .25*(np.roll(field,1,axis)+np.roll(field,-1,axis))
+    pic = image('Basin irradiance', field)
+    pic.filepath_raw = str(root / 'irradiance.png')
+    pic.file_format = 'PNG'
+    pic.save()
+
+
+def bake_occlusion():
+    """Bake local sky visibility into the existing vertex colors, including contact shadows."""
+    from mathutils.bvhtree import BVHTree
+
+    objects = list(bpy.context.scene.objects)
+    points, polygons = [], []
+    for obj in objects:
+        offset = len(points)
+        points.extend(v.co for v in obj.data.vertices)
+        polygons.extend(tuple(offset+i for i in p.vertices) for p in obj.data.polygons)
+    scene = BVHTree.FromPolygons(points, polygons)
+    bake_ice(scene)
+    # Cosine-weighted hemisphere, with a short range to avoid darkening the whole basin.
+    samples = 24
+    rays = [Vector((cos(i*2.39996)*t**.5, sin(i*2.39996)*t**.5, (1-t)**.5))
+            for i in range(samples) for t in [(i+.5)/samples]]
+    for obj in objects:
+        if obj.name in ('Cryo beacons', 'Cabin lights', 'Stars and stripes'):
+            continue
+        mesh = obj.data
+        terrain = obj.name in ('Basin floor', 'Ochre escarpment')
+        reach = 4.5 if terrain else 1.7
+        data = mesh.color_attributes['Pigment'].data
+        print('Baking', obj.name, flush=True)
+        pigments = np.empty((len(mesh.vertices),4),dtype='f')
+        data.foreach_get('color', pigments.ravel())
+        for vertex in mesh.vertices:
+            normal = vertex.normal
+            if normal.length_squared < .1:
+                continue
+            basis = normal.to_track_quat('Z', 'Y')
+            start = vertex.co + normal * (.024 if terrain else .006)
+            blocked = 0
+            for ray in rays:
+                distance = scene.ray_cast(start, basis @ ray, reach)[3]
+                if distance is not None:
+                    blocked += 1 - distance / reach
+            sky = .85 + .33 * normal.z
+            pigments[vertex.index,:3] *= sky * max(.18, (1 - blocked / samples)**1.55)
+        data.foreach_set('color', pigments.ravel())
+
+
+bake_occlusion()
+bpy.ops.export_scene.gltf(filepath=str(root/'ares-basin.glb'),export_format='GLB',
                           export_animations=False,export_vertex_color='ACTIVE')
