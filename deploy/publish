@@ -8,7 +8,8 @@ export CARGO_TARGET_DIR="$PWD/target/hosting"
 mkdir -p "$CARGO_TARGET_DIR"
 stage=$(mktemp -d "$CARGO_TARGET_DIR/source.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-git archive "$commit" Cargo.toml Cargo.lock Trunk.toml index.html assets client server physics.rs | tar -xf - -C "$stage"
+sources=(Cargo.toml Cargo.lock map.rs physics.rs client server)
+git archive "$commit" "${sources[@]}" Trunk.toml index.html assets | tar -xf - -C "$stage"
 cd "$stage"
 trunk build --release --locked
 gzip -f dist/*.wasm
@@ -17,5 +18,5 @@ if [[ ${1:-} == --build-only ]]; then
     exit 0
 fi
 # Keep the client manifest and sources for Cargo workspace resolution.
-COPYFILE_DISABLE=1 tar -czf - Cargo.toml Cargo.lock physics.rs client server dist |
+COPYFILE_DISABLE=1 tar -czf - "${sources[@]}" dist |
     ssh -o BatchMode=yes -i "${DEPLOY_KEY:-$HOME/.ssh/droplet}" "${DEPLOY_HOST:-deploy@143.198.65.17}" "$commit"

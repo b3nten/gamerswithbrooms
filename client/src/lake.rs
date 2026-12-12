@@ -1,6 +1,6 @@
 use crate::{MainView, map::Map, physics};
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{RenderAssetUsages, uuid_handle},
     camera::{
         RenderTarget,
         primitives::Aabb,
@@ -14,14 +14,32 @@ use bevy::{
     prelude::*,
     reflect::TypePath,
     render::render_resource::{AsBindGroup, PrimitiveTopology, TextureFormat},
-    shader::ShaderRef,
+    shader::{Shader, ShaderRef},
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub struct LakePlugin;
 
+const ICE_SHADER: Handle<Shader> = uuid_handle!("a262e61a-dd50-4e70-aa58-9ce1404f94f7");
+const SKY_SHADER: Handle<Shader> = uuid_handle!("922f2a54-302b-4479-8204-b1a1a2233c64");
+
 impl Plugin for LakePlugin {
     fn build(&self, app: &mut App) {
+        // Keep map uniforms and shaders in the same versioned WASM download.
+        // A cached lake-only shader cannot interpret Mars lighting.
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        shaders
+            .insert(
+                ICE_SHADER.id(),
+                Shader::from_wesl(include_str!("../../assets/lake/ice.wesl"), "lake/ice.wesl"),
+            )
+            .unwrap();
+        shaders
+            .insert(
+                SKY_SHADER.id(),
+                Shader::from_wesl(include_str!("../../assets/lake/sky.wesl"), "lake/sky.wesl"),
+            )
+            .unwrap();
         app.add_plugins((
             MaterialPlugin::<Lake>::default(),
             MaterialPlugin::<Sky>::default(),
@@ -60,7 +78,7 @@ struct Lake {
 
 impl Material for Lake {
     fn fragment_shader() -> ShaderRef {
-        "lake/ice.wesl".into()
+        ICE_SHADER.into()
     }
 }
 
@@ -77,7 +95,7 @@ struct Sky {
 
 impl Material for Sky {
     fn fragment_shader() -> ShaderRef {
-        "lake/sky.wesl".into()
+        SKY_SHADER.into()
     }
 }
 
