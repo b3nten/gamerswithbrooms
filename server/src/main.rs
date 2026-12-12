@@ -512,6 +512,6 @@ async fn main() {
         .with_state(rooms);
     let address = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await.unwrap();
-    println!("Curler listening on {address}");
+    println!("gamerswithbrooms listening on {address}");
     axum::serve(listener, app).await.unwrap();
 }

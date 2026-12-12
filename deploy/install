@@ -1,0 +1,35 @@
+#!/bin/bash
+# Run as root on this single-app Ubuntu host, after packages and users exist.
+set -euo pipefail
+cd "$(dirname "$0")"
+install -d -m755 -o deploy -g deploy /srv/curler /srv/curler/releases
+install -m755 curler-release /usr/local/bin/
+install -m644 curler.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable curler.service
+echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart curler.service' > curler.sudoers
+visudo -cf curler.sudoers
+install -m440 curler.sudoers /etc/sudoers.d/curler
+
+cat > /etc/ssh/sshd_config.d/00-curler.conf <<'CONFIG'
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+Match User deploy
+    AuthorizedKeysFile /etc/ssh/curler_keys
+    ForceCommand /usr/local/bin/curler-release
+    DisableForwarding yes
+    PermitTTY no
+    PermitUserRC no
+Match all
+CONFIG
+install -m644 droplet.pub /etc/ssh/curler_keys
+sshd -t
+systemctl reload ssh
+echo 'APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/20auto-upgrades
+systemctl enable --now unattended-upgrades
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=250M\n' > /etc/systemd/journald.conf.d/curler.conf
+systemctl restart systemd-journald

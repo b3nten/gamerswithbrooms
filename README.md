@@ -1,6 +1,6 @@
-# Curler
+# gamerswithbrooms
 
-Curler is a browser curling game with solo practice and two-player matches. Bevy handles the scene, UI, camera, gestures and rendering. Trunk generates the browser loader. The client uses browser WebSockets and tab-scoped storage through Rust. The game server has no rendering or Bevy dependency.
+gamerswithbrooms is a browser curling game with solo practice and two-player matches. Bevy handles the scene, UI, camera, gestures and rendering. Trunk generates the browser loader. The client uses browser WebSockets and tab-scoped storage through Rust. The game server has no rendering or Bevy dependency.
 
 ## Run
 

@@ -822,101 +822,35 @@ impl Ui<'_, '_, '_> {
 
     fn lobby(&mut self, menu: &Menu, online: bool) {
         let (w, h) = (self.w, self.h);
-        let wide = w >= 810.;
         let short = h < 520. && w >= 620.;
-        let margin = if wide {
-            ((w - 1220.) * 0.5).max(w * 0.045)
-        } else {
-            14.
-        };
-        let top = if wide && !short { 26. } else { 12. };
-        self.image([0., 0., w, h], &self.art.sky);
-        self.house(margin + 16., top + 20., 32.);
-        if w >= 480. {
-            self.left(
-                [margin + 43., top, 200., 40.],
-                "CURLING  /  SOLO + 1V1",
-                15.,
-                INK,
-            );
-        } else {
-            self.left([margin + 42., top, 52., 40.], "PLAY", 14., INK);
-        }
-        self.rect(
-            [w - margin - 224., top + 16., 9., 9.],
-            5.,
-            if online { rgb(0x069965) } else { rgb(0xf49435) },
-        );
-        self.left(
-            [w - margin - 207., top, 68., 40.],
-            if online { "Online" } else { "Offline" },
-            14.,
-            INK,
-        );
-        self.button(
-            [w - margin - 132., top, 132., 40.],
-            Action::Show(Dialog::Guide(false)),
-            "How to play ?",
-            WHITE,
-            INK,
-            14.,
-        );
-        let card_w = if short {
-            (w - 24.).min(820.)
-        } else if wide {
-            (w * 0.43).clamp(388., 452.)
-        } else {
-            (w - 24.).min(436.)
-        };
+        let card_w = (w - 24.).min(if short { 820. } else { 436. });
         let card_h = if short { 286. } else { 386. };
-        let card_x = if wide && !short {
-            w - margin - card_w
-        } else {
-            (w - card_w) / 2.
-        };
-        let centered = (h - card_h) * 0.5;
-        let card_y = if wide || short {
-            centered + 26.
-        } else {
-            (h - card_h - 18.).min(centered + 114.)
-        };
-        if !short {
-            let center = if wide {
-                (margin + card_x) * 0.5
-            } else {
-                w * 0.5
-            };
-            let room = if wide { card_x - margin - 40. } else { w - 42. };
-            let space = card_y - top - 50.;
-            if wide {
-                let size = room.min((h - 120.) * 1.05).min(660.);
-                let y = (h - size * 0.92) * 0.5 + 30.;
-                self.image(
-                    [center - size * 0.5, y + size * 0.24, size, size * 0.68],
-                    &self.art.rock,
-                );
-                self.image([center - size * 0.5, y, size, size * 0.29], &self.art.logo);
-            } else if space > 50. {
-                let size = space.min(room);
-                let cy = top + 46. + space * 0.5;
-                if space > 115. {
-                    let sw = (size * 1.5).min(room);
-                    self.image(
-                        [center - size * 0.5, cy - size * 0.155, size, size * 0.68],
-                        &self.art.rock,
-                    );
-                    self.image(
-                        [center - sw * 0.5, cy - size * 0.465, sw, sw * 0.29],
-                        &self.art.logo,
-                    );
-                } else {
-                    let lw = room.min(space * 3.3);
-                    self.image(
-                        [center - lw * 0.5, cy - lw * 0.145, lw, lw * 0.29],
-                        &self.art.logo,
-                    );
-                }
-            }
+        let card_x = (w - card_w) * 0.5;
+        let card_y = (h - card_h) * 0.5 + 6.;
+        self.image([0., 0., w, h], &self.art.sky);
+
+        let title_size = (card_w / 10.).min(card_y - 28.).min(42.);
+        let title_y = card_y - title_size - 16.;
+        if title_y >= 76. {
+            self.house(w * 0.5, title_y - 38., 52.);
+        }
+        self.text(
+            [card_x, title_y, card_w, title_size],
+            "gamerswithbrooms",
+            title_size,
+            NAVY,
+        );
+        let footer = card_y + card_h + (h - card_y - card_h - 40.).min(14.);
+        self.button(
+            [w * 0.5 - if online { 66. } else { 16. }, footer, 132., 40.],
+            Action::Show(Dialog::Guide(false)),
+            "How to play",
+            NONE,
+            NAVY,
+            15.,
+        );
+        if !online {
+            self.text([w * 0.5 - 116., footer, 100., 40.], "Offline", 14., INK);
         }
         self.panel([card_x, card_y, card_w, card_h], 22., WHITE);
         let pad = if short || card_w < 390. { 16. } else { 24. };
@@ -967,9 +901,9 @@ impl Ui<'_, '_, '_> {
             [x, go, span, 50.],
             Action::Submit,
             match menu.mode {
-                Mode::Join => "Join game  >",
-                Mode::Create => "Create game  >",
-                Mode::Practice => "Start practice  >",
+                Mode::Join => "Join game",
+                Mode::Create => "Create game",
+                Mode::Practice => "Start practice",
             },
         );
     }
@@ -1910,8 +1844,6 @@ fn render(
 #[derive(Resource)]
 struct Art {
     sky: Handle<Image>,
-    logo: Handle<Image>,
-    rock: Handle<Image>,
     spin: Handle<Image>,
     hammer: Handle<Image>,
 }
@@ -1944,8 +1876,6 @@ fn artwork(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     };
     commands.insert_resource(Art {
         sky: paint(1200, 820, sky),
-        logo: paint(1200, 348, logo),
-        rock: paint(1100, 748, rock),
         spin: paint(96, 96, spin),
         hammer: paint(60, 60, hammer),
     });
@@ -2029,161 +1959,6 @@ fn sky(x: f32, y: f32) -> u32 {
         if (q * 3. + row * 11.) % 5. == 0. && d * 2. + r < 0.04 {
             c = 0xffffff;
         }
-    }
-    c
-}
-
-fn letters(x: f32, y: f32) -> bool {
-    if !(0.0..=1080.).contains(&x) || !(0.0..=195.).contains(&y) {
-        return false;
-    }
-    let i = (x / 180.) as i32;
-    let x = x % 180.;
-    if x > 165. {
-        return false;
-    }
-    let outer = (x - 82.5).abs() + (y - 97.5).abs() < 148.;
-    match i {
-        0 => outer && (x < 54. || y < 47. || y > 148. || (x >= 111. && !(68.0..127.).contains(&y))),
-        1 => (outer || y < 45.) && (x < 54. || x > 111. || y > 148.),
-        2 | 5 => {
-            let bowl = y <= 119.
-                && x + (y - 59.5).abs() <= 193.
-                && !(x > 53. && x < 112. && y > 43. && y < 78.);
-            bowl || x < 54.
-                || (x > 75. + (y - 119.) * 0.38 && x < 133. + (y - 119.) * 0.48 && y > 110.)
-        }
-        3 => x < 55. || y > 147.,
-        4 => x < 54. || y < 44. || y > 150. || ((76.0..118.).contains(&y) && x < 139.),
-        _ => false,
-    }
-}
-
-fn logo(x: f32, y: f32) -> u32 {
-    let y = y * 348. - 53. + (x - 0.5) * 59.;
-    let x = x * 1200. - 60. + (y - 98.) * 0.17;
-    if letters(x, y) {
-        return if y < 96. {
-            0xffffff
-        } else {
-            blend(0xe5f4ff, 0xffffff, (y - 96.) / 100.)
-        };
-    }
-    let outline = |d: f32| {
-        [
-            (-17., 0.),
-            (17., 0.),
-            (0., 17.),
-            (0., -17.),
-            (-12., -12.),
-            (12., -12.),
-            (-12., 12.),
-            (12., 12.),
-        ]
-        .into_iter()
-        .any(|(u, v)| letters(x + u, y + v - d))
-    };
-    if outline(0.) || outline(22.) {
-        0x0d2959
-    } else if outline(34.) {
-        0x3471c5
-    } else {
-        0
-    }
-}
-
-fn rock(x: f32, y: f32) -> u32 {
-    let u = (x - 0.5) * 1.02 + (y - 0.74) * 0.25;
-    let v = (y - 0.74) * 2.25;
-    let r = u * u + v * v;
-    let mut c = if r < 0.014 {
-        0xffffff
-    } else if r < 0.056 {
-        0xff3f50
-    } else if r < 0.124 {
-        0xfaffff
-    } else if r < 0.232 {
-        0x2672d6
-    } else {
-        0
-    };
-    if ((x - 0.55) / 0.34).powi(2) + ((y - 0.73) / 0.074).powi(2) < 1. {
-        c = blend(c, 0x0a285b, 0.48);
-    }
-    for (a, b, length) in [
-        (0.02, 0.52, 0.27),
-        (0.11, 0.477, 0.21),
-        (0.075, 0.575, 0.16),
-        (0.72, 0.827, 0.23),
-        (0.8, 0.875, 0.12),
-    ] {
-        if (a..a + length).contains(&x) && (y - b + 0.09 * (x - a)).abs() < 0.006 {
-            c = 0xffffff;
-        }
-    }
-    let x = (x - 0.52) * 1000.;
-    let y = (y - 0.44) * 680.;
-    let (u, v) = (x * 0.99 - y * 0.143, x * 0.143 + y * 0.99);
-    let ell = |x: f32, y: f32, w: f32, h: f32| ((u - x) / w).powi(2) + ((v - y) / h).powi(2) < 1.;
-    let body = |w: f32, h: f32| (u / w).powi(2) + ((v - v.clamp(-5., 78.)) / h).powi(2) < 1.;
-    if body(303., 120.) {
-        c = 0x0c2850;
-        if body(290., 106.) {
-            let z = (1. - (u / 290.).powi(2)).max(0.).sqrt();
-            c = if v > 64. + 87. * z {
-                0x5e809e
-            } else if v > 49. + 72. * z {
-                0x142d51
-            } else if v > 27. + 72. * z {
-                blend(0x6a8aad, 0x1a3c64, (u + 240.) / 520.)
-            } else if v > 14. + 70. * z {
-                0xc1dcf1
-            } else {
-                blend(0xe0f1ff, 0x6688ad, (v + 80. + u * 0.19) / 190.)
-            };
-            let grain = ((u * 0.29).floor() * 31. + (v * 0.38).floor() * 13.).rem_euclid(41.);
-            if grain < 2. || grain > 38. {
-                c = blend(c, if grain < 2. { 0x1b3859 } else { 0xffffff }, 0.25);
-            }
-            if u < 0. && (v - 56. * z).abs() < 4. {
-                c = 0xf6fcff;
-            }
-        }
-    }
-    if ell(0., -28., 227., 78.) {
-        c = 0x132b4a;
-    }
-    if ell(0., -42., 212., 75.) {
-        c = 0x891434;
-    }
-    if ell(0., -53., 207., 73.) {
-        c = blend(0xff4d47, 0xb60733, (v + 35.) / 57.);
-    }
-    if ell(0., -62., 203., 62.) {
-        c = 0xff4847;
-    }
-    if ell(14., -59., 143., 41.) {
-        c = 0xd61033;
-    }
-    let handle = |border: f32| {
-        let grip = (u - u.clamp(-192., 54.)).powi(2) + (v + 214.).powi(2) < (27. + border).powi(2);
-        let neck = (u + 4. + (v + 50.) * 0.14).abs() < 79. + border && v < -55. && v > -216.;
-        grip || neck || ell(-4., -55., 79. + border, 22. + border)
-    };
-    if handle(9.) {
-        c = 0x721636;
-    }
-    if handle(0.) {
-        c = blend(0xff7355, 0xe10928, (v + 241.) / 140.);
-        if u < 32. && v > -188. {
-            c = 0xab0e31;
-        }
-        if (v + 225.).abs() < 4. && (-193.0..48.0).contains(&u) {
-            c = 0xffcfad;
-        }
-    }
-    if (v + 78.).abs() < 3. && (-166.0..-123.0).contains(&u) {
-        c = 0xffc1a8;
     }
     c
 }

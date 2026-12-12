@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+git fetch --no-tags origin refs/heads/main
+commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+echo "Building origin/main $commit (local edits excluded)"
+export CARGO_TARGET_DIR="$PWD/target/hosting"
+mkdir -p "$CARGO_TARGET_DIR"
+stage=$(mktemp -d "$CARGO_TARGET_DIR/source.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+git archive "$commit" Cargo.toml Cargo.lock Trunk.toml index.html assets client server physics.rs | tar -xf - -C "$stage"
+cd "$stage"
+trunk build --release --locked
+gzip -f dist/*.wasm
+if [[ ${1:-} == --build-only ]]; then
+    echo "Verified client build for $commit"
+    exit 0
+fi
+# Keep the client manifest and sources for Cargo workspace resolution.
+COPYFILE_DISABLE=1 tar -czf - Cargo.toml Cargo.lock physics.rs client server dist |
+    ssh -o BatchMode=yes -i "${DEPLOY_KEY:-$HOME/.ssh/droplet}" "${DEPLOY_HOST:-deploy@143.198.65.17}" "$commit"

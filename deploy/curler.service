@@ -1,0 +1,26 @@
+[Unit]
+Description=Gamers with Brooms
+After=network.target
+
+[Service]
+User=curler
+Group=curler
+WorkingDirectory=/srv/curler/current
+ExecStart=/srv/curler/current/server
+Environment=BIND=127.0.0.1:8080
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

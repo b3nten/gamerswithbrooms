@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+cd /srv/curler
+exec 9>deploy.lock
+flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
+old=$(readlink current || true)
+action=${SSH_ORIGINAL_COMMAND:-}
+case "$action" in
+    status)
+        echo "Current: $old"
+        echo "Previous: $(readlink previous || true)"
+        exec systemctl is-active curler.service ;;
+    rollback)
+        next=$(readlink previous)
+        [[ -x "$next/server" ]] ;;
+    *)
+        [[ $action =~ ^[0-9a-f]{40}$ ]] || exit 2
+        stage=$(mktemp -d)
+        trap 'rm -rf "$stage"' EXIT
+        tar -xzf - --no-same-owner -C "$stage"
+        export CARGO_TARGET_DIR="$HOME/target" CARGO_BUILD_JOBS=1
+        (
+            cd "$stage"
+            test -s dist/index.html
+            gzip -dk dist/*.wasm.gz
+            nice -n 10 "$HOME/.cargo/bin/cargo" test --release --locked -p server
+            nice -n 10 "$HOME/.cargo/bin/cargo" build --release --locked -p server
+        )
+        next="releases/$(date -u +%Y%m%dT%H%M%SZ)-$action"
+        mkdir "$next"
+        install -m755 "$CARGO_TARGET_DIR/release/server" "$next/server"
+        mv "$stage/dist" "$next/dist"
+        ;;
+esac
+
+point() {
+    ln -sfn "$1" ".$2.new"
+    mv -Tf ".$2.new" "$2"
+}
+restart() {
+    sudo -n /usr/bin/systemctl restart curler.service || return 1
+    for attempt in {1..12}; do
+        if curl -fsS --max-time 2 http://127.0.0.1:8080/ | cmp -s - current/dist/index.html; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+trap '' HUP
+point "$next" current
+if ! restart; then
+    echo 'Startup failed' >&2
+    if [[ -n "$old" ]]; then
+        point "$old" current
+        restart
+        echo "Restored $old" >&2
+    else
+        unlink current
+    fi
+    exit 1
+fi
+if [[ -n "$old" ]]; then point "$old" previous; fi
+echo "Serving $next"
+# Keep the active pair and one extra release even after manual rollbacks.
+extra=0
+for dir in $(find releases -mindepth 1 -maxdepth 1 -type d | sort -r); do
+    [[ "$dir" != "$old" && "$dir" != "$next" ]] || continue
+    extra=$((extra+1))
+    if (( extra > 1 )); then rm -rf -- "$dir"; fi
+done
