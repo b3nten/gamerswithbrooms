@@ -1,4 +1,4 @@
-use crate::{MainView, physics};
+use crate::{MainView, map::Map, physics};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{
@@ -54,6 +54,8 @@ struct Lake {
     lines: Vec4,
     #[uniform(6)]
     lights: [Vec4; 7],
+    #[uniform(7)]
+    mars: Vec4,
 }
 
 impl Material for Lake {
@@ -68,7 +70,9 @@ struct Sky {
     #[sampler(1)]
     stars: Handle<Image>,
     #[texture(2)]
-    aurora: Handle<Image>,
+    atmosphere: Handle<Image>,
+    #[uniform(3)]
+    mars: Vec4,
 }
 
 impl Material for Sky {
@@ -190,7 +194,14 @@ pub fn view_layers() -> RenderLayers {
     RenderLayers::layer(0).with(1)
 }
 
-pub fn fog() -> DistanceFog {
+pub fn fog(map: Map) -> DistanceFog {
+    if map == Map::Mars {
+        return DistanceFog {
+            color: Color::srgb_u8(255, 155, 108),
+            falloff: FogFalloff::ExponentialSquared { density: 0.0095 },
+            ..default()
+        };
+    }
     DistanceFog {
         color: Color::srgb_u8(61, 92, 141),
         falloff: FogFalloff::Exponential { density: 0.008 },
@@ -241,8 +252,9 @@ fn firelight(time: Res<Time>, mut fires: Query<&mut PointLight, With<Hearth>>) {
 }
 
 #[derive(SystemParam)]
-pub struct LakeAssets<'w> {
+pub struct LakeAssets<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
+    camera: Query<'w, 's, &'static mut DistanceFog, With<MainView>>,
     images: ResMut<'w, Assets<Image>>,
     water: ResMut<'w, Assets<Lake>>,
     skies: ResMut<'w, Assets<Sky>>,
@@ -461,9 +473,13 @@ fn woodland(
     }
 }
 
-impl LakeAssets<'_> {
-    pub fn spawn(mut self, commands: &mut Commands, assets: &AssetServer) -> Vec<UntypedHandle> {
-        let mut loading = Vec::new();
+impl LakeAssets<'_, '_> {
+    fn moonrise(
+        &mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        loading: &mut Vec<UntypedHandle>,
+    ) -> (Entity, [Vec4; 7]) {
         let mut load = |name: &str| {
             let handle: Handle<WorldAsset> =
                 assets.load(GltfAssetLabel::Scene(0).from_asset(format!("lake/{name}.glb")));
@@ -572,9 +588,99 @@ impl LakeAssets<'_> {
             NotShadowCaster,
             ChildOf(root),
         ));
+        commands.insert_resource(ClearColor(Color::srgb_u8(61, 94, 138)));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb_u8(145, 182, 255),
+            brightness: 278.,
+            ..default()
+        });
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 3080.,
+                color: Color::srgb_u8(157, 194, 255),
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(4., 6., -10.).looking_at(Vec3::ZERO, Vec3::Y),
+            CascadeShadowConfigBuilder {
+                num_cascades: 1,
+                maximum_distance: 24.,
+                ..default()
+            }
+            .build(),
+            ChildOf(root),
+        ));
+        (root, lights)
+    }
+
+    pub fn spawn(
+        mut self,
+        commands: &mut Commands,
+        assets: &AssetServer,
+        map: Map,
+    ) -> Vec<UntypedHandle> {
+        let mut loading = Vec::new();
+        let (root, lights) = match map {
+            Map::Lake => self.moonrise(commands, assets, &mut loading),
+            Map::Mars => {
+                let terrain: Handle<WorldAsset> =
+                    assets.load(GltfAssetLabel::Scene(0).from_asset("mars/ares.glb"));
+                loading.push(terrain.clone().untyped());
+                let root = commands
+                    .spawn((
+                        Name::new("Ares Basin"),
+                        Transform::default(),
+                        Visibility::default(),
+                    ))
+                    .id();
+                commands.spawn((WorldAssetRoot(terrain), ChildOf(root)));
+                commands.insert_resource(GlobalAmbientLight {
+                    color: Color::srgb_u8(255, 202, 183),
+                    brightness: 620.,
+                    ..default()
+                });
+                commands.spawn((
+                    DirectionalLight {
+                        illuminance: 11200.,
+                        color: Color::srgb_u8(255, 210, 164),
+                        shadow_maps_enabled: true,
+                        ..default()
+                    },
+                    Transform::from_xyz(-0.68, 0.211, -1.).looking_at(Vec3::ZERO, Vec3::Y),
+                    CascadeShadowConfigBuilder {
+                        num_cascades: 1,
+                        maximum_distance: 35.,
+                        ..default()
+                    }
+                    .build(),
+                    ChildOf(root),
+                ));
+                // WebGL allows one directional light. Use broad local fill near the equipment.
+                for z in [17., -10.] {
+                    commands.spawn((
+                        PointLight {
+                            intensity: 260_000.,
+                            range: 25.,
+                            radius: 3.,
+                            color: Color::srgb_u8(216, 231, 255),
+                            ..default()
+                        },
+                        Transform::from_xyz(0., 5., z),
+                        ChildOf(root),
+                    ));
+                }
+                (root, [Vec4::ZERO; 7])
+            }
+        };
+        let atmosphere = fog(map);
+        for mut camera in &mut self.camera {
+            *camera = fog(map);
+        }
+        let mars = Vec4::splat(f32::from(map == Map::Mars));
+        let compact = crate::compact_rendering();
         let reflection = self.images.add(Image::new_target_texture(
-            768,
-            432,
+            if compact { 384 } else { 768 },
+            if compact { 216 } else { 432 },
             TextureFormat::Rgba8UnormSrgb,
             None,
         ));
@@ -587,9 +693,9 @@ impl LakeAssets<'_> {
             },
             RenderTarget::Image(reflection.clone().into()),
             Tonemapping::ReinhardLuminance,
-            Msaa::Sample4,
+            if compact { Msaa::Off } else { Msaa::Sample4 },
             crate::perspective(),
-            fog(),
+            atmosphere,
         ));
         let mut texture = |path: &'static str, srgb: bool| {
             let handle: Handle<Image> = assets
@@ -612,6 +718,7 @@ impl LakeAssets<'_> {
             reflection,
             lines: Vec4::new(physics::SIDE, physics::TEE, physics::HOUSE, physics::HOG),
             lights,
+            mars,
         });
         let ice = self.meshes.add(Plane3d::default().mesh().size(130., 130.));
         commands
@@ -623,8 +730,17 @@ impl LakeAssets<'_> {
                 ChildOf(root),
             ));
         let sky_material = self.skies.add(Sky {
-            stars: texture("lake/sky.png", true),
-            aurora: texture("lake/aurora.png", false),
+            stars: if map == Map::Mars {
+                texture("mars/dust.png", false)
+            } else {
+                texture("lake/sky.png", true)
+            },
+            atmosphere: if map == Map::Mars {
+                texture("mars/earth.png", true)
+            } else {
+                texture("lake/aurora.png", false)
+            },
+            mars,
         });
         let sky = self.meshes.add(
             Mesh::from(Cuboid::from_length(600.))
@@ -635,28 +751,6 @@ impl LakeAssets<'_> {
             Mesh3d(sky),
             MeshMaterial3d(sky_material),
             NotShadowCaster,
-            ChildOf(root),
-        ));
-        commands.insert_resource(ClearColor(Color::srgb_u8(61, 94, 138)));
-        commands.insert_resource(GlobalAmbientLight {
-            color: Color::srgb_u8(145, 182, 255),
-            brightness: 278.,
-            ..default()
-        });
-        commands.spawn((
-            DirectionalLight {
-                illuminance: 3080.,
-                color: Color::srgb_u8(157, 194, 255),
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            Transform::from_xyz(4., 6., -10.).looking_at(Vec3::ZERO, Vec3::Y),
-            CascadeShadowConfigBuilder {
-                num_cascades: 1,
-                maximum_distance: 24.,
-                ..default()
-            }
-            .build(),
             ChildOf(root),
         ));
         loading

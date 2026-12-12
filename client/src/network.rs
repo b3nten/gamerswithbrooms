@@ -34,6 +34,8 @@ pub struct Game {
 
 #[derive(Clone, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub map: crate::map::Map,
     #[serde(default = "center_aim")]
     pub aim: [f32; 2],
     pub brush: Option<[f32; 3]>,

@@ -1,4 +1,6 @@
 mod game;
+#[path = "../../map.rs"]
+mod map;
 #[path = "../../physics.rs"]
 mod physics;
 #[cfg(test)]
@@ -26,6 +28,8 @@ use tower_http::{compression::CompressionLayer, services::ServeDir};
 
 #[derive(Deserialize, Serialize, Clone)]
 struct Settings {
+    #[serde(default)]
+    map: map::Map,
     #[serde(default)]
     practice: bool,
     rocks: u8,
@@ -372,6 +376,7 @@ impl Room {
             "names": [self.players[0].name, self.joined.then_some(&self.players[1].name)],
             "grace": self.players.each_ref().map(|player| player.grace.div_ceil(20)),
             "clock": self.clock.div_ceil(20),
+            "map": self.settings.map,
             "rocks": self.settings.rocks,
             "ends": self.settings.ends,
             "guard": self.settings.guard,

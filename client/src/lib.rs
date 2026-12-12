@@ -5,6 +5,8 @@ use wasm_bindgen::prelude::*;
 
 mod input;
 mod lake;
+#[path = "../../map.rs"]
+mod map;
 mod network;
 #[path = "../../physics.rs"]
 mod physics;
@@ -91,10 +93,8 @@ fn setup(
     session: Res<Session>,
     lake: lake::LakeAssets,
 ) {
-    if session.state.is_none() {
-        return;
-    }
-    let mut handles = lake.spawn(&mut commands, &assets);
+    let Some(state) = &session.state else { return };
+    let mut handles = lake.spawn(&mut commands, &assets, state.map);
     let [rock, broom] = ["rock.glb", "broom.glb"]
         .map(|name| assets.load(GltfAssetLabel::Scene(0).from_asset(name)));
     for index in 0..=BROOM {
@@ -122,15 +122,28 @@ fn perspective() -> Projection {
     })
 }
 
+// High-density touch displays already render several pixels per CSS pixel.
+fn compact_rendering() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .is_some_and(|w| w.navigator().max_touch_points() > 0 && w.device_pixel_ratio() >= 2.);
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 fn camera(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         MainView,
         IsDefaultUiCamera,
         lake::view_layers(),
-        lake::fog(),
+        lake::fog(map::Map::Lake),
         Tonemapping::ReinhardLuminance,
-        Msaa::Sample4,
+        if compact_rendering() {
+            Msaa::Off
+        } else {
+            Msaa::Sample4
+        },
         perspective(),
     ));
 }
@@ -147,12 +160,12 @@ fn filter_textures(
                 .is_some_and(|path| matches!(path.get_extension(), Some("glb" | "png")))
             && let Some(image) = images.get_mut_untracked(*id)
         {
-            mipmaps(image);
+            mipmaps(image, compact_rendering());
         }
     }
 }
 
-fn mipmaps(image: &mut Image) {
+fn mipmaps(image: &mut Image, compact: bool) {
     let descriptor = &mut image.texture_descriptor;
     if descriptor.mip_level_count != 1
         || descriptor.size.depth_or_array_layers != 1
@@ -167,14 +180,26 @@ fn mipmaps(image: &mut Image) {
     let mut width = descriptor.size.width as usize;
     let mut height = descriptor.size.height as usize;
     let mut start = 0;
-    data.reserve(data.len() / 3);
+    // Static textures only need their pixels until Bevy uploads them.
+    image.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+    let mut reduce = compact && width.max(height) > 1024;
+    if !reduce {
+        data.reserve_exact(data.len() / 3);
+    }
     while width > 1 || height > 1 {
-        let next = data.len();
+        // Write the first reduced level over the source. Each 2x2 block
+        // is read before its pixels can be overwritten.
+        let next = if reduce { 0 } else { data.len() };
         let stride = width * 4;
         let across = if width > 1 { 4 } else { 0 };
         let down = if height > 1 { stride } else { 0 };
         width = (width / 2).max(1);
         height = (height / 2).max(1);
+        let end = next + width * height * 4;
+        if !reduce {
+            data.resize(end, 0);
+        }
+        let mut output = next;
         for row in 0..height {
             for column in 0..width {
                 let pixel = start + 2 * row * stride + 8 * column;
@@ -183,12 +208,20 @@ fn mipmaps(image: &mut Image) {
                         + u16::from(data[channel + across])
                         + u16::from(data[channel + down])
                         + u16::from(data[channel + across + down]);
-                    data.push(((sum + 2) / 4) as u8);
+                    data[output] = ((sum + 2) / 4) as u8;
+                    output += 1;
                 }
             }
         }
         start = next;
-        descriptor.mip_level_count += 1;
+        if reduce {
+            descriptor.size.width = width as u32;
+            descriptor.size.height = height as u32;
+            data.truncate(end);
+            reduce = false;
+        } else {
+            descriptor.mip_level_count += 1;
+        }
     }
     image
         .sampler
@@ -323,5 +356,34 @@ fn draw(
         if piece.0 == BROOM && !sweeping {
             stand_broom(&mut transform);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+
+    #[test]
+    fn compact_texture_matches_full_chain_without_largest_level() {
+        let size = Extent3d {
+            width: 2048,
+            height: 16,
+            depth_or_array_layers: 1,
+        };
+        let len = (size.width * size.height * 4) as usize;
+        let mut full = Image::new(
+            size,
+            TextureDimension::D2,
+            (0..len).map(|i| (i % 251) as u8).collect(),
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        let mut compact = full.clone();
+        mipmaps(&mut full, false);
+        mipmaps(&mut compact, true);
+        assert_eq!(compact.size(), UVec2::new(1024, 8));
+        assert_eq!(compact.texture_descriptor.mip_level_count, 11);
+        assert_eq!(compact.data.unwrap(), full.data.unwrap()[len..]);
     }
 }

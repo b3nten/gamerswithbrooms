@@ -5,7 +5,7 @@ dist = "dist"
 public_url = "./"
 
 [watch]
-watch = ["client", "physics.rs", "assets", "index.html"]
+watch = ["client", "physics.rs", "map.rs", "assets", "index.html"]
 
 [serve]
 addresses = ["127.0.0.1"]

@@ -52,7 +52,11 @@ with sync_playwright() as playwright:
     driver = ['--use-angle=metal', '--enable-gpu'] if sys.platform == 'darwin' else ['--enable-unsafe-swiftshader']
     browser = playwright.chromium.launch(args=driver)
     host = browser.new_page(viewport={'width':1100,'height':780})
-    guest = browser.new_page(viewport={'width':390,'height':780}, has_touch=True)
+    guest = browser.new_page(viewport={'width':390,'height':780}, has_touch=True, device_scale_factor=3)
+    # Chromium emulation reports the host scale for the device pixel box.
+    # Exercise winit's CSS size × pixel ratio fallback for touch pages.
+    fallback = 'delete ResizeObserverEntry.prototype.devicePixelContentBoxSize'
+    guest.add_init_script(fallback)
     pages = [host, guest]
     errors = []
     for page in pages:
@@ -63,10 +67,10 @@ with sync_playwright() as playwright:
         check(page,'window.channel?.readyState === 1')
     host.wait_for_timeout(800)
     host.screenshot(path='/tmp/gamerswithbrooms-lobby.png')
-    host.mouse.click(550,539,delay=200)
+    host.mouse.click(550,560,delay=200)
     check(host,'window.snapshot?.code')
-    touch(guest,305,250)
-    touch(guest,195,425)
+    touch(guest,305,228)
+    touch(guest,195,402)
     for character in host.evaluate('snapshot.code'):
         row,column = divmod('23456789ABCDEFGHJKLMNPQRSTUVWXYZ'.index(character),8)
         touch(guest,47+42.25*column,334+48*row)
@@ -146,16 +150,18 @@ with sync_playwright() as playwright:
     print('Invite, ready, motion, reconnect, next turn and forfeit passed')
     host.close()
     guest.close()
-    solo = browser.new_page(viewport={'width':390,'height':780}, has_touch=True)
+    solo = browser.new_page(viewport={'width':390,'height':780}, has_touch=True, device_scale_factor=3)
     solo.on('pageerror', lambda error: errors.append(error))
     solo.on('console',report)
+    solo.add_init_script(fallback)
     solo.add_init_script(instrument)
     solo.goto('http://' + sys.argv[1])
     check(solo,'window.channel?.readyState === 1')
     solo.wait_for_timeout(800)
-    touch(solo,195,250)
-    touch(solo,195,539)
-    check(solo,'window.snapshot?.started && snapshot.game.practice',60000)
+    touch(solo,195,228)
+    touch(solo,272,505)  # Mars
+    touch(solo,195,560)
+    check(solo,'window.snapshot?.started && snapshot.game.practice && snapshot.map === "mars"',60000)
     solo.wait_for_timeout(600)
     touch(solo,130,32)
     touch(solo,140,245)

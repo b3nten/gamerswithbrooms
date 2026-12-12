@@ -8,6 +8,8 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> lines: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> lights: array<vec4<f32>, 7>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> mars: vec4<f32>;
+
 fn band(distance: f32, radius: f32) -> f32 {
     let feather = max(fwidth(distance) * 0.52, 0.0018);
     return (1. - smoothstep(radius - feather, radius + feather, abs(distance))) * min(1., radius / feather);
@@ -82,6 +84,21 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel = select(0.105 + 0.72 * pow(1. - clamp(dot(normal, eye), 0., 1.), 2.45), 0., ortho);
     let glaze_weight = 1. - 0.78 * house;
     var ambient = mix(surface + crystal * glaze_weight, mirror, fresnel * glaze_weight);
+    if mars.x > 0.5 {
+        // Silica streaks beneath the rind and bright brine in the pressure cracks.
+        let shore = max(abs(point.x) - lines.x, abs(point.y) - 22.85);
+        let silt = smoothstep(0.08, 1.63, shore + 1.33 * (grading - 0.5) + 0.18 * veins.g);
+        let oxide = mix(vec3(0.18, 0.046, 0.024), vec3(0.78, 0.27, 0.092), depth.r);
+        let brine = vec3(0.015, 0.59, 0.74) * (0.065 + faults * 1.9 + grading * grading * 0.29);
+        let salt = vec3(0.67, 0.92, 1.) * (0.16 + flecks * 0.36) * (1. - abs(2. * silt - 1.));
+        let bed = mix(surface + glaze_weight * (crystal + brine), oxide, silt * 0.84) + salt;
+        let sun = normalize(vec3(-0.68, 0.211, -1.));
+        let spec = clamp(dot(reflected, sun), 0., 1.);
+        let sparkle = vec3(1., 0.62, 0.31) * (1.46 * pow(spec, 690.) + 0.15 * pow(spec, 42.));
+        let gloss = mix(bed, mirror, fresnel * glaze_weight * (1. - 0.57 * silt)) + sparkle * glaze_weight;
+        let dust = (1. - exp(-0.005 * length(delta))) * (1. - house * 0.81);
+        return vec4(mix(gloss, vec3(0.84, 0.38, 0.21), dust), 1.);
+    }
     let moon = normalize(vec3(0.282, 0.225, -0.935));
     let glint = clamp(dot(reflected, moon), 0., 1.);
     ambient += glaze_weight * vec3(0.66, 0.84, 1.) * (0.29 * pow(glint, 720.) + 0.052 * pow(glint, 62.));

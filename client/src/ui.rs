@@ -1,5 +1,6 @@
 use crate::{
     HouseTool, Session, copy_code, leave,
+    map::Map,
     network::State,
     physics::{PracticeEdit, Tuning},
     send,
@@ -56,6 +57,7 @@ enum Mode {
 #[derive(Component, Clone, Copy)]
 enum Action {
     Tab(Mode),
+    SetMap(Map),
     Tool(HouseTool),
     Color(u8),
     ClearIce,
@@ -86,6 +88,7 @@ enum Action {
 
 #[derive(Resource)]
 struct Menu {
+    map: Map,
     mode: Mode,
     guest: String,
     name: String,
@@ -107,6 +110,7 @@ struct Menu {
 impl Default for Menu {
     fn default() -> Self {
         Self {
+            map: Map::Lake,
             mode: Mode::Create,
             guest: String::new(),
             name: String::new(),
@@ -205,6 +209,7 @@ impl Menu {
                     self.rules[2] = (3 * self.rules[0]).div_ceil(2).saturating_sub(7);
                 }
             }
+            SetMap(map) => self.map = map,
             Tick => self.tick = !self.tick,
             Submit => {
                 let name = if self.name.trim().is_empty() {
@@ -225,6 +230,7 @@ impl Menu {
                     let [rocks, ends, guard] = self.rules;
                     send(json!({
                         "type": "create",
+                        "map": self.map,
                         "practice": self.mode == Mode::Practice,
                         "name": name,
                         "rocks": rocks,
@@ -824,7 +830,7 @@ impl Ui<'_, '_, '_> {
         let (w, h) = (self.w, self.h);
         let short = h < 520. && w >= 620.;
         let card_w = (w - 24.).min(if short { 820. } else { 436. });
-        let card_h = if short { 286. } else { 386. };
+        let card_h = if short { 286. } else { 430. };
         let card_x = (w - card_w) * 0.5;
         let card_y = (h - card_h) * 0.5 + 6.;
         self.image([0., 0., w, h], &self.art.sky);
@@ -860,10 +866,11 @@ impl Ui<'_, '_, '_> {
         let go = card_y + card_h - if short { 69. } else { 75. };
         self.tabs(x, y, span, menu.mode);
         if menu.mode == Mode::Practice {
-            let center = (y + 50. + go) * 0.5;
-            let diameter = if short { 36. } else { 60. };
-            self.house(x + span * 0.5, center - 34., diameter);
-            let info = center + if short { -6. } else { 12. };
+            let center = (y + go) * 0.5;
+            if !short {
+                self.house(x + span * 0.5, center - 34., 60.);
+            }
+            let info = center + if short { -24. } else { 12. };
             self.text([x, info, span, 26.], "Solo practice", 20., NAVY);
             self.text(
                 [x, info + 32., span, 20.],
@@ -879,7 +886,13 @@ impl Ui<'_, '_, '_> {
             );
         } else {
             let width = if short { (span - pad) * 0.5 } else { span };
-            let name_y = y + if short { 88. } else { 62. };
+            let name_y = y + if short && menu.mode == Mode::Create {
+                63.
+            } else if short {
+                88.
+            } else {
+                62.
+            };
             self.left([x, name_y, width, 20.], "Your name", 14., INK);
             self.field([x, name_y + 27., width, 46.], menu, Field::Name);
             let right = x + span - width;
@@ -894,7 +907,40 @@ impl Ui<'_, '_, '_> {
                     MUTED,
                 );
             } else {
-                self.rules(right, y + if short { 65. } else { 150. }, width, menu);
+                self.rules(right, y + if short { 65. } else { 194. }, width, menu);
+            }
+        }
+        if menu.mode != Mode::Join {
+            let narrow = short && menu.mode == Mode::Create;
+            let width = if narrow { (span - pad) * 0.5 } else { span };
+            let top = if menu.mode == Mode::Practice {
+                go - 50.
+            } else {
+                y + 144.
+            };
+            self.left([x, top, 54., 40.], "Map", 14., INK);
+            let tile = (width - 62.) * 0.5;
+            for (i, (map, name)) in [(Map::Lake, "Lake"), (Map::Mars, "Mars")]
+                .into_iter()
+                .enumerate()
+            {
+                let active = menu.map == map;
+                self.button(
+                    [x + 54. + i as f32 * (tile + 8.), top, tile, 40.],
+                    Action::SetMap(map),
+                    name,
+                    if active {
+                        if map == Map::Mars {
+                            rgb(0xb54224)
+                        } else {
+                            BLUE
+                        }
+                    } else {
+                        ICE
+                    },
+                    if active { WHITE } else { INK },
+                    15.,
+                );
             }
         }
         self.primary(

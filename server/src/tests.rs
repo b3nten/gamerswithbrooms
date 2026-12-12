@@ -3,6 +3,7 @@ use super::*;
 fn playing() -> Room {
     let mut room = Room::new(
         Settings {
+            map: map::Map::Lake,
             practice: false,
             rocks: 6,
             ends: 5,
@@ -427,4 +428,44 @@ fn invites_are_single_use_and_reconnect_replaces_the_old_socket() {
     assert_eq!(rooms.lock().unwrap()[&code].game.winner, None);
     receive(&rooms, &mut second, &replacement, Input::Forfeit);
     assert_eq!(rooms.lock().unwrap()[&code].game.winner, Some(1));
+}
+
+#[test]
+fn host_map_reaches_both_players_and_defaults_to_lake() {
+    let mut settings =
+        json!({"type":"create","name":"Host","rocks":6,"ends":5,"guard":2,"tick":true});
+    let Input::Create {
+        settings: legacy, ..
+    } = serde_json::from_value(settings.clone()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(legacy.map, map::Map::Lake);
+    settings["map"] = json!("mars");
+    let mut rooms = HashMap::new();
+    let (host, mut received) = mpsc::channel(4);
+    let (guest, mut joined) = mpsc::channel(4);
+    let (code, _) = enter(
+        &mut rooms,
+        serde_json::from_value(settings.clone()).unwrap(),
+        &host,
+    )
+    .unwrap();
+    enter(
+        &mut rooms,
+        Input::Join {
+            code: code.clone(),
+            name: "Guest".into(),
+        },
+        &guest,
+    )
+    .unwrap();
+    rooms.get_mut(&code).unwrap().publish(&code);
+    for packets in [&mut received, &mut joined] {
+        packets.try_recv().unwrap(); // Welcome token
+        let state: serde_json::Value = serde_json::from_str(&packets.try_recv().unwrap()).unwrap();
+        assert_eq!(state["map"], "mars");
+    }
+    settings["map"] = json!("unknown");
+    assert!(serde_json::from_value::<Input>(settings).is_err());
 }

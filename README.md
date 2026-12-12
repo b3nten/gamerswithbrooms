@@ -44,13 +44,23 @@ Either player can toggle **Live debug** there or press **D**. During a delivery 
 
 The server integrates the sheet at 120 Hz with two collision substeps, using the geometry and ice tuning from ecurl. It validates turn, shot revision, release bounds and sweep input. It sends 20 Hz compact millimetre motion packets while moving, plus state snapshots on transitions and once per second. The client interpolates between samples. Match rules and physics are in `server/src/game.rs`; room lifecycle and delivery timing live separately in `server/src/main.rs`.
 
-## Moonrise lake
+## Maps
+
+Choose **Lake** (the default) or **Mars** under **Create** or **Practice**. The server stores the selection with the room and sends it to guests and reconnecting players. Both maps use the same sheet dimensions and curling physics.
+
+### Mars · Ares Basin
+
+![Mars delivery view with the rover, flag and Earth reflected in the ice](previews/mars.jpg)
+
+A frozen channel cuts through a crater settlement. The ice shader blends mineral deposits and salt into the banks, with blue fissures below the playing surface. The sky shader draws drifting dust and a stylized, enlarged Earth. The terrain, outpost and rovers are bundled with the game. Rebuild the Mars assets with `blender --background --python tools/mars.py` using Blender 5.3.
+
+### Moonrise lake
 
 ![Moonrise lake in the native Bevy preview](previews/valley.jpg)
 
-Practice and matches share one rink. `client/src/lake.rs` composes the snow-covered shore, seeded woodland, cabin, low spotlights and warming area with Rust `bsn!` scenes. The server does not load geometry or select a venue. The ice shader uses the same side, tee, house and hog coordinates as the simulation. The lines and rings are paint on the lake, not a second plane or physical boards.
+`client/src/lake.rs` composes the snow-covered shore, seeded woodland, cabin, low spotlights and warming area with Rust `bsn!` scenes. The ice shader uses the same side, tee, house and hog coordinates as the simulation. The lines and rings are paint on the lake, not a second plane or physical boards.
 
-`assets/lake/ice.wesl` combines a baked normal field, scratches and air pockets, refracted depth layers, and a mirrored camera pass. Bevy 0.20's screen-space reflections require deferred rendering and are unavailable on WebGL 2. The mirror renders at 768 × 432 with 4× MSAA and shares the main camera's tree models. Detailed trees switch to simpler meshes at 30 m on WebGL and crossfade from 27 to 33 m in native previews. The paint reflects less light than bare ice to keep the rings legible. `sky.wesl` animates the aurora over the stars and moon. `flurries.wesl` animates drifting snow in a single mesh. The overhead view suppresses the flurries and disables the reflection camera. `glow.wesl` draws light halos and chimney smoke. `fire.wesl` animates a pool of flame and spark particles in 3D above the logs, shared by the main and reflection cameras. The 3D models and textures are included; normal builds need neither Blender nor Python.
+`assets/lake/ice.wesl` combines a baked normal field, scratches and air pockets, refracted depth layers, and a mirrored camera pass. Bevy 0.20's screen-space reflections require deferred rendering and are unavailable on WebGL 2. The mirror normally renders at 768 × 432 with 4× MSAA and shares the main camera's tree models. On touch browsers with a device pixel ratio of 2 or higher, the game uses a 384 × 216 mirror, disables MSAA on both cameras and halves each dimension of textures larger than 1024 pixels on either axis. The canvas and touch coordinates keep their native scale. Detailed trees switch to simpler meshes at 30 m on WebGL and crossfade from 27 to 33 m in native previews. The paint reflects less light than bare ice to keep the rings legible. `sky.wesl` animates the aurora over the stars and moon. `flurries.wesl` animates drifting snow in a single mesh. The overhead view suppresses the flurries and disables the reflection camera. `glow.wesl` draws light halos and chimney smoke. `fire.wesl` animates a pool of flame and spark particles in 3D above the logs, shared by the main and reflection cameras. The 3D models and textures are included; normal builds need neither Blender nor Python.
 
 ### Native preview
 
@@ -59,6 +69,7 @@ Run from the workspace root without the game server. Use **1–7** for lake, sho
 ```sh
 cargo run -p client --example lake
 cargo run -p client --example lake -- shot shot.png
+cargo run -p client --example lake -- mars shot mars.png
 ```
 
 [Delivery](previews/shot.jpg) · [Lake](previews/lake.jpg) · [Cabin](previews/cabin.jpg) · [Overhead](previews/house.jpg)

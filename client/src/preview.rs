@@ -73,7 +73,7 @@ pub fn run() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Moonrise | 1-7 views · Space capture".into(),
+                        title: "Curling | 1-7 views · Space capture".into(),
                         resolution: (1600, 900).into(),
                         ..default()
                     }),
@@ -82,14 +82,20 @@ pub fn run() {
         )
         .add_plugins(lake::LakePlugin)
         .init_resource::<Session>()
-        .add_systems(Startup, (camera, setup))
+        .add_systems(Startup, (camera, setup).chain())
         .add_systems(Last, filter_textures)
         .add_systems(Update, (finish_equipment, capture))
         .run();
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAssets) {
-    let mut waiting = lake.spawn(&mut commands, &assets);
+    let mut args = std::env::args().skip(1).peekable();
+    let map = if args.next_if(|arg| arg == "mars").is_some() {
+        crate::map::Map::Mars
+    } else {
+        crate::map::Map::Lake
+    };
+    let mut waiting = lake.spawn(&mut commands, &assets, map);
     let rock: Handle<WorldAsset> = assets.load(GltfAssetLabel::Scene(0).from_asset("rock.glb"));
     for (index, across, along) in [
         (0, 0., 20.8),
@@ -104,7 +110,6 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, lake: lake::LakeAsset
         ));
     }
     waiting.push(rock.untyped());
-    let mut args = std::env::args().skip(1);
     let view = args.next().unwrap_or_else(|| "lake".into());
     commands.insert_resource(Capture {
         waiting,
